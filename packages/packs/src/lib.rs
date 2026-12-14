@@ -34,6 +34,7 @@ pub mod block_triggers;
 pub mod crystal_modifiers;
 pub mod visual;
 
+mod crystal_cleanup;
 mod crystal_deformation;
 mod crystal_subdivision;
 mod crystal_voxels;

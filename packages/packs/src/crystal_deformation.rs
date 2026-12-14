@@ -1,4 +1,5 @@
 use crate::crystal::{Geometry, ReadMode, discard_marked, face_triangles, next_age};
+use crate::crystal_cleanup::{Mesh, Slots};
 use crate::crystal_modifiers::Layer;
 use crate::reader_math::{angle_approx, matrix_to_quat_values, maxss, minss, quat_matrix};
 use anyhow::{Result, bail, ensure};
@@ -9,18 +10,18 @@ struct Frame {
     position: [f32; 3],
     parameter: f32,
 }
-const EPS: f32 = 0.00001;
+pub(crate) const EPS: f32 = 0.00001;
 const TINY: f32 = 1.0e-10;
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn length(p: [f32; 3]) -> f32 {
+pub(crate) fn length(p: [f32; 3]) -> f32 {
     (p[1] * p[1] + p[0] * p[0] + p[2] * p[2]).sqrt()
 }
-fn difference(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(crate) fn difference(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn near(a: f32, b: f32) -> bool {
+pub(crate) fn near(a: f32, b: f32) -> bool {
     (a - b).abs() <= maxss(1.0, maxss(a.abs(), b.abs())) * EPS
 }
 fn normalize(mut p: [f32; 3], y_first: bool) -> [f32; 3] {
@@ -287,6 +288,7 @@ pub(crate) fn apply_layers(
     refs: &[(u32, Option<String>)],
     modifier: &Deformation,
     trigger: bool,
+    slots: &mut Slots,
 ) -> Result<()> {
     let mut selected = Vec::new();
     for (group, id) in refs {
@@ -298,7 +300,7 @@ pub(crate) fn apply_layers(
         }
     }
     if modifier.mode == ReadMode::Collision {
-        return apply(geometry, &selected, modifier);
+        return apply(geometry, &selected, modifier, slots);
     }
     let mut cursor = 0;
     while cursor < selected.len() {
@@ -310,7 +312,7 @@ pub(crate) fn apply_layers(
         }
         cursor += 1;
     }
-    apply(geometry, &selected, modifier)
+    apply(geometry, &selected, modifier, slots)
 }
 
 fn belongs_to(g: &Geometry, mut group: usize, ancestor: usize) -> bool {
@@ -326,7 +328,15 @@ fn belongs_to(g: &Geometry, mut group: usize, ancestor: usize) -> bool {
     false
 }
 
-fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Deformation) -> Result<()> {
+fn apply(
+    geometry: &mut [Geometry],
+    selected: &[(usize, usize)],
+    modifier: &Deformation,
+    slots: &mut Slots,
+) -> Result<()> {
+    if modifier.mode == ReadMode::Collision && !slots.unknown {
+        slots.sync(geometry);
+    }
     let mut ids = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut source_faces = Vec::new();
@@ -451,7 +461,7 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
     }
     let (mut frames, points, limit) = source_frames(&repeated, anchor, direction, width)?;
     transform_frames(&mut frames, &guides, limit)?;
-    let positions = apply_frames(&frames, &points);
+    let mut positions = apply_frames(&frames, &points);
     let mut faces = Vec::new();
     let mut face_uvs = Vec::new();
     let mut face_groups = Vec::new();
@@ -471,18 +481,72 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
         }
     }
     let groups = &(0..parts.len()).collect::<Vec<_>>();
-    let (internal, mut paired) = internal_faces(&positions, &faces, &face_groups, groups, modifier.mode);
-    discard_marked(&mut faces, &internal);
-    discard_marked(&mut face_uvs, &internal);
-    discard_marked(&mut face_groups, &internal);
-    discard_marked(&mut paired, &internal);
+    let mut stored = None;
+    if modifier.mode == ReadMode::Collision {
+        let points = positions.len();
+        let mut mesh = Mesh::new(positions, faces, face_uvs, face_groups, |ends| {
+            let ends = ends.map(|v| ids[v as usize % ids.len()]);
+            !slots.unknown && slots.reversed(ends[0].0, ends.map(|(_, v)| v))
+        });
+        mesh.slots = if slots.unknown {
+            (0..points as u32).collect()
+        } else {
+            let removed: Vec<_> = source_faces.iter().map(|&(part, f)| (parts[part].0, f)).collect();
+            slots.replace(geometry, &removed, points)
+        };
+        for &group in groups {
+            clean_group(&mut mesh, group)?;
+        }
+        ensure!(
+            !(slots.unknown && mesh.split),
+            "crystal deformation vertex on edge after a modifier with unknown vertex order"
+        );
+        match mesh.untouched() {
+            Some(edges) if !slots.unknown => stored = Some((mesh.slots.clone(), edges)),
+            _ => slots.unknown = true,
+        }
+        (positions, faces, face_uvs, face_groups) = mesh.finish();
+        // Every inserted vertex is welded into the source vertex it copies.
+        ensure!(
+            faces.iter().flat_map(|(face, _)| face).all(|&v| (v as usize) < points),
+            "crystal deformation kept an inserted vertex"
+        );
+        positions.truncate(points);
+    } else {
+        let internal = internal_faces(&positions, &faces, &face_groups, groups);
+        discard_marked(&mut faces, &internal);
+        discard_marked(&mut face_uvs, &internal);
+        discard_marked(&mut face_groups, &internal);
+        weld_groups(&positions, &mut faces, &face_groups, groups);
+        let paired = vec![false; faces.len()];
+        let internal = tiled_caps(&positions, &faces, &face_groups, groups, &paired);
+        discard_marked(&mut faces, &internal);
+        discard_marked(&mut face_uvs, &internal);
+        discard_marked(&mut face_groups, &internal);
+        let paired = vec![false; faces.len()];
+        check_coplanar(&positions, &faces, &face_groups, groups, &paired)?;
+        check_edges(&positions, &faces, &face_groups, groups)?;
+    }
+    let local = replace_faces(geometry, &parts, &ids, positions, faces, face_uvs, face_groups);
+    if let Some((added, edges)) = stored {
+        slots.append(geometry, &ids, &local, &added, &edges);
+    }
+    Ok(())
+}
+
+fn weld_groups(
+    positions: &[[f32; 3]],
+    faces: &mut [(Vec<u32>, i32)],
+    face_groups: &[usize],
+    groups: &[usize],
+) {
     let mut remap: Vec<_> = (0..positions.len()).collect();
     for &group in groups {
         // Keep first occurrence order because it determines which vertex survives welding.
         let mut seen = std::collections::HashSet::new();
         let mut points: Vec<_> = faces
             .iter()
-            .zip(&face_groups)
+            .zip(face_groups)
             .rev()
             .filter(|(_, fg)| **fg == group)
             .flat_map(|((face, _), _)| face.iter().copied())
@@ -512,19 +576,11 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
             i += 1;
         }
     }
-    for (face, _) in &mut faces {
+    for (face, _) in faces {
         for v in face {
             *v = remap[*v as usize] as u32;
         }
     }
-    let internal = tiled_caps(&positions, &faces, &face_groups, groups, &paired);
-    discard_marked(&mut faces, &internal);
-    discard_marked(&mut face_uvs, &internal);
-    discard_marked(&mut face_groups, &internal);
-    discard_marked(&mut paired, &internal);
-    check_cleanup(&positions, &faces, &face_groups, groups, &paired)?;
-    replace_faces(geometry, &parts, &ids, positions, faces, face_uvs, face_groups);
-    Ok(())
 }
 
 fn replace_faces(
@@ -535,7 +591,7 @@ fn replace_faces(
     faces: Vec<(Vec<u32>, i32)>,
     face_uvs: Vec<Vec<[f32; 2]>>,
     face_groups: Vec<usize>,
-) {
+) -> Vec<u32> {
     let age = next_age(geometry);
     let mut involved = Vec::new();
     for &(i, _) in parts {
@@ -583,6 +639,7 @@ fn replace_faces(
         g.face_uvs.push(uv);
         g.ages.push((age, f as u32));
     }
+    local
 }
 
 pub(crate) fn face_normal(positions: &[[f32; 3]], face: &[u32]) -> [f32; 3] {
@@ -600,7 +657,7 @@ pub(crate) fn face_normal(positions: &[[f32; 3]], face: &[u32]) -> [f32; 3] {
     normalize(normal, false)
 }
 
-fn on_edge(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> bool {
+pub(crate) fn on_edge(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> bool {
     let d = difference(b, a);
     let len = length(d);
     let inv = 1.0 / len;
@@ -668,46 +725,100 @@ fn cap_components(
 // Each component only looks for opposites on the plane of its first face. All
 // coincident copies there are removed, while the next tiles of a curved cap can
 // stay. A component whose first face is already gone is skipped.
-fn remove_opposite_caps(
+fn opposite_caps(
     positions: &[[f32; 3]],
     faces: &[(Vec<u32>, i32)],
     part: &[usize],
     normals: &[[f32; 3]],
-    internal: &mut [bool],
-) {
-    for component in cap_components(positions, faces, part, normals) {
-        let seed = component[0];
-        let n = normals[seed];
-        if internal[part[seed]] || (n[0] * n[0] + n[1] * n[1]) + n[2] * n[2] <= TINY {
+    component: &[usize],
+    internal: &[bool],
+) -> Option<Vec<usize>> {
+    let seed = component[0];
+    let n = normals[seed];
+    if internal[part[seed]] || (n[0] * n[0] + n[1] * n[1]) + n[2] * n[2] <= TINY {
+        return None;
+    }
+    let distance = |i: usize| {
+        let p = positions[faces[part[i]].0[0] as usize];
+        (n[1] * p[1] + n[0] * p[0]) + n[2] * p[2]
+    };
+    let mut removed = Vec::new();
+    for (j, &f) in part.iter().enumerate() {
+        if internal[f]
+            || !(0..3).all(|k| near(n[k], -normals[j][k]))
+            || (distance(j) - distance(seed)).abs() > EPS
+        {
             continue;
         }
-        let distance = |i: usize| {
-            let p = positions[faces[part[i]].0[0] as usize];
-            (n[1] * p[1] + n[0] * p[0]) + n[2] * p[2]
-        };
-        let mut removed = Vec::new();
-        for (j, &f) in part.iter().enumerate() {
-            if internal[f]
-                || !(0..3).all(|k| near(n[k], -normals[j][k]))
-                || (distance(j) - distance(seed)).abs() > EPS
-            {
-                continue;
-            }
-            let matched = removed.len();
-            removed.extend(
-                component
-                    .iter()
-                    .map(|&i| part[i])
-                    .filter(|&i| !internal[i] && opposite_corners(&faces[i].0, &faces[f].0, positions)),
-            );
-            if removed.len() > matched {
-                removed.push(f);
-            }
-        }
-        for f in removed {
-            internal[f] = true;
+        let matched = removed.len();
+        removed.extend(
+            component
+                .iter()
+                .map(|&i| part[i])
+                .filter(|&i| !internal[i] && opposite_corners(&faces[i].0, &faces[f].0, positions)),
+        );
+        if removed.len() > matched {
+            removed.push(f);
         }
     }
+    Some(removed)
+}
+
+// Follow the collision loader's order for one group: weld and insert vertices
+// within each connected cap and drop its opposites, then insert and weld across
+// the whole group. The size limits count the group before any change.
+fn clean_group(mesh: &mut Mesh, group: usize) -> Result<()> {
+    let faces = |mesh: &Mesh| -> Vec<_> {
+        (0..mesh.faces.len()).filter(|&f| mesh.groups[f] == group && !mesh.removed[f]).collect()
+    };
+    let part = faces(mesh);
+    let (vertices, mut edges) = mesh.parts(part.iter().rev().copied());
+    let (points, sides) = (vertices.len(), edges.len());
+    if part.len() < 500 {
+        let normals: Vec<_> = part.iter().map(|&f| face_normal(&mesh.positions, &mesh.faces[f].0)).collect();
+        for component in cap_components(&mesh.positions, &mesh.faces, &part, &normals) {
+            let Some(opposites) =
+                opposite_caps(&mesh.positions, &mesh.faces, &part, &normals, &component, &mesh.removed)
+            else {
+                continue;
+            };
+            let (vertices, mut edges) = mesh.parts(component.iter().map(|&i| part[i]));
+            mesh.weld(&vertices);
+            mesh.insert(&vertices, &mut edges);
+            mesh.discard(&opposites);
+        }
+        // The loader compares whole caps by position. Weld a copy to find the
+        // ones that it would remove or cut, before any edge is split.
+        let part = faces(mesh);
+        let mut caps: Vec<_> = part.iter().map(|&f| mesh.faces[f].clone()).collect();
+        let owners = vec![group; caps.len()];
+        let mut paired = opposite_faces(&mesh.positions, &caps);
+        weld_groups(&mesh.positions, &mut caps, &owners, &[group]);
+        let tiled = tiled_caps(&mesh.positions, &caps, &owners, &[group], &paired);
+        mesh.discard(&part.iter().zip(&tiled).filter(|(_, t)| **t).map(|(&f, _)| f).collect::<Vec<_>>());
+        discard_marked(&mut caps, &tiled);
+        discard_marked(&mut paired, &tiled);
+        check_coplanar(&mesh.positions, &caps, &vec![group; caps.len()], &[group], &paired)?;
+    }
+    if points < 1000 && sides < 1000 {
+        // The second pass also visits the edges that the first one made.
+        mesh.insert(&vertices, &mut edges);
+        mesh.insert(&vertices, &mut edges);
+    }
+    if points < 3000 {
+        mesh.weld(&vertices);
+    }
+    Ok(())
+}
+
+// Opposite faces that the loader kept because they are off the seed plane.
+fn opposite_faces(positions: &[[f32; 3]], faces: &[(Vec<u32>, i32)]) -> Vec<bool> {
+    let normals: Vec<_> = faces.iter().map(|(f, _)| face_normal(positions, f)).collect();
+    let opposite = |i: usize, j: usize| {
+        (0..3).all(|k| near(normals[i][k], -normals[j][k]))
+            && opposite_corners(&faces[i].0, &faces[j].0, positions)
+    };
+    (0..faces.len()).map(|i| (0..faces.len()).any(|j| opposite(i, j))).collect()
 }
 
 fn opposite_corners(a: &[u32], b: &[u32], positions: &[[f32; 3]]) -> bool {
@@ -725,27 +836,14 @@ fn internal_faces(
     faces: &[(Vec<u32>, i32)],
     face_groups: &[usize],
     groups: &[usize],
-    mode: ReadMode,
-) -> (Vec<bool>, Vec<bool>) {
+) -> Vec<bool> {
     let mut internal = vec![false; faces.len()];
-    let mut retained = vec![false; faces.len()];
     for &group in groups {
         let part: Vec<_> = (0..faces.len()).filter(|&i| face_groups[i] == group).collect();
         if part.len() >= 500 {
             continue;
         }
         let normals: Vec<_> = part.iter().map(|&i| face_normal(positions, &faces[i].0)).collect();
-        if mode == ReadMode::Collision {
-            remove_opposite_caps(positions, faces, &part, &normals, &mut internal);
-            for (index, &i) in part.iter().enumerate().filter(|&(_, &i)| !internal[i]) {
-                retained[i] = part.iter().enumerate().any(|(other, &j)| {
-                    !internal[j]
-                        && (0..3).all(|k| near(normals[index][k], -normals[other][k]))
-                        && opposite_corners(&faces[i].0, &faces[j].0, positions)
-                });
-            }
-            continue;
-        }
         for (index, &i) in part.iter().enumerate() {
             let a = &faces[i].0;
             if internal[i] || a.len() < 3 {
@@ -767,7 +865,7 @@ fn internal_faces(
             }
         }
     }
-    (internal, retained)
+    internal
 }
 
 fn sides(face: &[u32]) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -869,14 +967,14 @@ fn separated(a: [[f32; 3]; 3], b: [[f32; 3]; 3], normal: [f32; 3]) -> bool {
     })
 }
 
-fn check_cleanup(
+fn check_coplanar(
     positions: &[[f32; 3]],
     faces: &[(Vec<u32>, i32)],
     face_groups: &[usize],
     groups: &[usize],
     paired: &[bool],
 ) -> Result<()> {
-    'groups: for &group in groups {
+    for &group in groups {
         let part: Vec<_> = faces
             .iter()
             .zip(face_groups)
@@ -907,9 +1005,22 @@ fn check_cleanup(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+// The compiler's rebuild of these edges is not known. The collision loader
+// splits them in `Mesh::insert`.
+fn check_edges(
+    positions: &[[f32; 3]],
+    faces: &[(Vec<u32>, i32)],
+    face_groups: &[usize],
+    groups: &[usize],
+) -> Result<()> {
+    'groups: for &group in groups {
         let mut points = std::collections::BTreeSet::new();
         let mut edges = std::collections::BTreeSet::new();
-        for (face, _) in part {
+        for ((face, _), _) in faces.iter().zip(face_groups).filter(|(_, g)| **g == group) {
             for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
                 points.insert(a);
                 edges.insert((a.min(b), a.max(b)));
@@ -957,6 +1068,13 @@ mod tests {
         }
     }
 
+    fn mesh(positions: &[[f32; 3]], faces: &[(Vec<u32>, i32)], groups: &[usize]) -> Mesh {
+        let uvs = faces.iter().map(|(face, _)| vec![[0.; 2]; face.len()]).collect();
+        let mut mesh = Mesh::new(positions.to_vec(), faces.to_vec(), uvs, groups.to_vec(), |_| false);
+        mesh.slots = (0..positions.len() as u32).collect();
+        mesh
+    }
+
     fn straight(x: f32, length: f32) -> Deformation {
         let transform = [1., 0., 0., 0., 1., 0., 0., 0., 1., x, 0.2, 0.];
         let mut guide = transform;
@@ -974,7 +1092,8 @@ mod tests {
     fn repeated_seams_are_welded_before_edge_checks() {
         let mut g = strip(0.0015);
         let uvs = g.face_uvs[0].clone();
-        apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0.00075, 2.)).unwrap();
+        apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0.00075, 2.), &mut Slots::default())
+            .unwrap();
         assert_eq!(g.faces.len(), 2);
         assert_eq!(g.faces[0].0[2], g.faces[1].0[1]);
         assert_eq!(g.faces[0].0[3], g.faces[1].0[0]);
@@ -991,7 +1110,7 @@ mod tests {
                 g.positions[2][2] = lower;
                 g.positions[3][2] = higher;
                 let modifier = Deformation { mode, ..straight(0., 2.) };
-                apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+                apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
                 let seam: Vec<_> =
                     g.positions.iter().map(|p| p[2]).filter(|z| (z - 1.).abs() < 0.1).collect();
                 assert_eq!(seam.len(), 4);
@@ -1014,7 +1133,7 @@ mod tests {
         let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
         let selected = [(0, 0), (0, 1), (0, 2), (0, 3)];
         for count in [3, 9] {
-            apply(std::slice::from_mut(&mut g), &selected, &modifier).unwrap();
+            apply(std::slice::from_mut(&mut g), &selected, &modifier, &mut Slots::default()).unwrap();
             for (group, material) in [(2, 7), (3, 9)] {
                 assert_eq!(g.face_groups.iter().filter(|&&v| v == group).count(), count);
                 assert_eq!(g.faces.iter().filter(|f| f.1 == material).count(), count);
@@ -1035,7 +1154,7 @@ mod tests {
         let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
         // Pooling the parent and child visits makes the second pair look
         // like a continuation of the first cap, leaving both faces behind.
-        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1)], &modifier).unwrap();
+        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1)], &modifier, &mut Slots::default()).unwrap();
         assert!(g.faces.is_empty());
     }
 
@@ -1044,8 +1163,8 @@ mod tests {
         let mut g = strip(0.);
         g.positions.push([0., 0.000061, 0.]);
         g.group_parents = vec![u32::MAX, 0, 0];
-        // Group 2 is cleaned first and encounters vertex 0 first, then group 1
-        // encounters 4 first. The same seam must not swap 0 and 4.
+        // Group 2 is cleaned first. Its cap starts at the oldest face and keeps
+        // vertex 4. Group 1 encounters 0 first but must not bring it back.
         for (first, group) in [(4, 1), (0, 1), (0, 2), (4, 2)] {
             g.faces.push((vec![first, 1, 2, 3], 7));
             g.face_groups.push(group);
@@ -1054,11 +1173,12 @@ mod tests {
             g.ages.push((0, g.ages.len() as u32));
         }
         let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
-        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1), (0, 2)], &modifier).unwrap();
+        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1), (0, 2)], &modifier, &mut Slots::default())
+            .unwrap();
         // Collision output numbers source vertices in descending order.
         // Faces stay in their own group even when an ancestor selects them.
         assert_eq!(g.face_groups, [2, 2, 1, 1, 0, 1, 1, 2, 2]);
-        assert_eq!(g.faces.iter().map(|f| f.0[0]).collect::<Vec<_>>(), [4; 9]);
+        assert_eq!(g.faces.iter().map(|f| f.0[0]).collect::<Vec<_>>(), [0; 9]);
     }
 
     #[test]
@@ -1073,7 +1193,8 @@ mod tests {
         let layers = [(Some("road".into()), vec![1, 2, 3], false, 0)];
         let refs = [(1, Some("road".into())), (3, Some("road".into()))];
         let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
-        apply_layers(std::slice::from_mut(&mut g), &layers, &refs, &modifier, false).unwrap();
+        apply_layers(std::slice::from_mut(&mut g), &layers, &refs, &modifier, false, &mut Slots::default())
+            .unwrap();
         assert_eq!(g.faces.iter().map(|f| f.1).collect::<Vec<_>>(), [9, 7, 9]);
     }
 
@@ -1118,11 +1239,9 @@ mod tests {
             let clean = |owner: &dyn Fn(usize) -> usize| {
                 let owners: Vec<_> = (0..faces.len()).map(owner).collect();
                 let groups: Vec<_> = (0..visits).collect();
-                let (removed, kept) =
-                    internal_faces(&positions, &faces, &owners, &groups, ReadMode::Collision);
-                let left: Vec<_> = (0..faces.len()).filter(|&i| !removed[i]).collect();
-                assert!(left.iter().all(|&i| kept[i]));
-                left
+                let mut mesh = mesh(&positions, &faces, &owners);
+                groups.iter().for_each(|&group| clean_group(&mut mesh, group).unwrap());
+                (0..faces.len()).filter(|&i| !mesh.removed[i]).collect::<Vec<_>>()
             };
             let copies = |kept: &[usize], n| {
                 (0..n).flat_map(|c| kept.iter().map(move |i| i + c * 16)).collect::<Vec<_>>()
@@ -1138,15 +1257,14 @@ mod tests {
         let mut positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [-1., 0., 0.], [0., -1., 0.]];
         let faces = [(vec![0, 2, 3], 0), (vec![0, 1, 2], 0), (vec![0, 4, 3], 0), (vec![0, 2, 1], 0)];
         // The unmatched face selects the plane. The pair only cancels on it.
-        let (removed, _) = internal_faces(&positions, &faces, &[0; 4], &[0], ReadMode::Collision);
-        assert_eq!(removed, [false, true, false, true]);
+        let clean = |positions: &[[f32; 3]]| {
+            let mut mesh = mesh(positions, &faces, &[0; 4]);
+            clean_group(&mut mesh, 0).unwrap();
+            mesh.removed
+        };
+        assert_eq!(clean(&positions), [false, true, false, true]);
         positions[3][2] = 0.01;
-        let (removed, kept) = internal_faces(&positions, &faces, &[0; 4], &[0], ReadMode::Collision);
-        assert_eq!(removed, [false; 4]);
-        assert_eq!(kept, [false, true, false, true]);
-        let pair = [faces[1].clone(), faces[3].clone()];
-        assert_eq!(tiled_caps(&positions, &pair, &[0, 0], &[0], &[true; 2]), [false; 2]);
-        check_cleanup(&positions, &pair, &[0, 0], &[0], &[true; 2]).unwrap();
+        assert_eq!(clean(&positions), [false; 4]);
     }
 
     #[test]
@@ -1206,7 +1324,7 @@ mod tests {
         }
         let layers = [(Some("a".into()), vec![5], false, 0), (Some("b".into()), vec![5], false, 1)];
         let refs = [(5, Some("b".into())), (5, Some("a".into()))];
-        apply_layers(&mut geometry, &layers, &refs, &straight(0., 2.), false).unwrap();
+        apply_layers(&mut geometry, &layers, &refs, &straight(0., 2.), false, &mut Slots::default()).unwrap();
         let [a, b] = &geometry;
         for (i, g) in geometry.iter().enumerate() {
             assert_eq!(g.faces.len(), 2);
@@ -1226,7 +1344,7 @@ mod tests {
     fn replacing_a_whole_layer_orders_its_faces_after_later_layers() {
         let mut geometry = [strip(0.), strip(0.)];
         geometry[1].ages[0] = (1, 0);
-        apply(&mut geometry, &[(0, 0)], &straight(0., 2.)).unwrap();
+        apply(&mut geometry, &[(0, 0)], &straight(0., 2.), &mut Slots::default()).unwrap();
         assert_eq!(geometry[0].ages, [(2, 0), (2, 1)]);
         assert_eq!(geometry[1].ages, [(1, 0)]);
     }
@@ -1245,7 +1363,15 @@ mod tests {
         let original = g.clone();
         let layers = [(Some("road".into()), vec![5, 6, 7, 8], false, 0)];
         let refs = [(5, Some("road".into())), (6, Some("road".into()))];
-        apply_layers(std::slice::from_mut(&mut g), &layers, &refs, &straight(0., 2.), false).unwrap();
+        apply_layers(
+            std::slice::from_mut(&mut g),
+            &layers,
+            &refs,
+            &straight(0., 2.),
+            false,
+            &mut Slots::default(),
+        )
+        .unwrap();
         assert_eq!(g.group_parents, original.group_parents);
         assert_eq!(g.face_groups, [3, 2, 2]);
         assert_eq!(g.faces[0], original.faces[1]);
@@ -1286,7 +1412,7 @@ mod tests {
                     guide
                 })
                 .collect();
-            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
             assert_eq!(g.faces.len(), 21);
             for ((face, _), guide) in g.faces.iter().zip(&modifier.guides) {
                 let end = g.positions[face[3] as usize];
@@ -1308,7 +1434,7 @@ mod tests {
             middle[9] = 0.5;
             middle[11] = 1.;
             modifier.guides.insert(0, middle);
-            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
 
             assert_eq!(g.faces.len(), 2);
             let (first, second) = (&g.faces[0].0, &g.faces[1].0);
@@ -1325,7 +1451,7 @@ mod tests {
         for mode in [ReadMode::Compile, ReadMode::Collision] {
             let mut g = strip(0.);
             let modifier = Deformation { mode, ..straight(0., 0.49) };
-            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
             assert_eq!(g.faces.len(), 1);
             let (face, material) = &g.faces[0];
             assert_eq!(*material, 7);
@@ -1353,7 +1479,7 @@ mod tests {
                 half: [0., 0.2, 1.],
                 ..straight(0., 0.98)
             };
-            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
             let middle: Vec<_> =
                 g.positions.iter().map(|p| p[2]).filter(|z| (z - 0.49).abs() < 0.1).collect();
             assert_eq!(middle.len(), 2);
@@ -1365,17 +1491,21 @@ mod tests {
     fn invalid_guides_fail_before_replacing_faces() {
         let mut g = strip(0.);
         let original = g.clone();
-        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0., 0.)).unwrap_err();
+        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0., 0.), &mut Slots::default())
+            .unwrap_err();
         assert!(error.to_string().contains("guide length"), "{error}");
         let mut modifier = straight(0., 1.);
         modifier.guides.push(modifier.guides[0]);
-        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
+        let error =
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap_err();
         assert!(error.to_string().contains("guide segment"), "{error}");
         modifier.guides.push(modifier.guides[0]);
-        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
+        let error =
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap_err();
         assert!(error.to_string().contains("guide segment"), "{error}");
         modifier.guides.clear();
-        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
+        let error =
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap_err();
         assert!(error.to_string().contains("explicit guide"), "{error}");
         assert_eq!(g.positions, original.positions);
         assert_eq!(g.faces, original.faces);
@@ -1394,22 +1524,98 @@ mod tests {
             [0.5, 0.5, 0.],
         ];
         let check =
-            |face| check_cleanup(&positions, &[(vec![0, 1, 2], 0), (face, 0)], &[0, 0], &[0], &[false; 2]);
+            |face| check_coplanar(&positions, &[(vec![0, 1, 2], 0), (face, 0)], &[0, 0], &[0], &[false; 2]);
         check(vec![1, 2, 3]).unwrap();
         check(vec![4, 5, 3]).unwrap();
         assert!(check(vec![1, 6, 3]).is_err());
         let faces = [(vec![0, 1, 2], 0), (vec![1, 6, 3], 0)];
-        assert!(check_cleanup(&positions, &faces, &[0, 0], &[0], &[true; 2]).is_err());
+        assert!(check_coplanar(&positions, &faces, &[0, 0], &[0], &[true; 2]).is_err());
     }
 
     #[test]
     fn unsupported_intersections_report_the_group_and_elements() {
         let positions = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0.5, 0., 0.], [0., 0., 1.]];
         let mut faces = [(vec![0, 1, 2], 0), (vec![3, 2, 4], 0)];
-        let error = check_cleanup(&positions, &faces, &[1, 1], &[1], &[false; 2]).unwrap_err();
+        let error = check_edges(&positions, &faces, &[1, 1], &[1]).unwrap_err();
         assert!(error.to_string().contains("vertex 3 on edge 0-1 in group 1"), "{error}");
         faces[1].0 = vec![2, 3, 0];
-        let error = check_cleanup(&positions, &faces, &[1, 1], &[1], &[false; 2]).unwrap_err();
+        let error = check_coplanar(&positions, &faces, &[1, 1], &[1], &[false; 2]).unwrap_err();
         assert!(error.to_string().contains("faces 1 and 0 in group 1"), "{error}");
+        let mut mesh = mesh(&positions, &faces, &[1, 1]);
+        let error = clean_group(&mut mesh, 1).unwrap_err();
+        assert!(error.to_string().contains("in group 1"), "{error}");
+    }
+
+    // One side of a seam has a vertex in the middle of the other side's edge.
+    // The loader cuts the long face there and joins both halves to the vertex.
+    #[test]
+    fn collision_vertices_split_the_edges_they_lie_on() {
+        let positions = [
+            [0., 0., 0.],
+            [0., 2., 0.],
+            [-1., 2., 0.],
+            [-1., 0., 0.],
+            [0., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+        ];
+        let faces = [(vec![0, 1, 2, 3], 3), (vec![4, 6, 5], 5)];
+        let mut mesh = mesh(&positions, &faces, &[0, 0]);
+        clean_group(&mut mesh, 0).unwrap();
+        assert!(mesh.split);
+        let (_, faces, uvs, _) = mesh.finish();
+        // Newest vertices come first, so vertex 4 survives the weld with 0.
+        assert_eq!(faces, [(vec![4, 6, 5], 5), (vec![1, 2, 5], 3), (vec![2, 3, 4, 5], 3)]);
+        assert!(faces.iter().zip(&uvs).all(|((face, _), uv)| face.len() == uv.len()));
+    }
+
+    #[test]
+    fn vertices_beside_an_edge_do_not_split_it() {
+        for (x, split) in [(0., true), (0.004, true), (0.005, false), (0.1, false)] {
+            let positions =
+                [[0., 0., 0.], [0., 2., 0.], [-1., 1., 0.], [x, 1., 0.], [1., 0.5, 0.], [1., 1.5, 0.]];
+            let mut mesh = mesh(&positions, &[(vec![0, 1, 2], 0), (vec![3, 4, 5], 0)], &[0, 0]);
+            clean_group(&mut mesh, 0).unwrap();
+            assert_eq!(mesh.split, split, "{x}");
+        }
+    }
+
+    #[test]
+    fn unknown_vertex_order_rejects_a_split() {
+        let seam = || {
+            let mut g = strip(0.);
+            g.positions.extend([[0., 0.2, 0.], [0., 0.2, 1.], [1., 0.2, 1.]]);
+            g.faces.push((vec![4, 5, 6], 5));
+            g.face_uvs.push(vec![[0.; 2]; 3]);
+            g.face_groups.push(0);
+            g.normals.push(face_normal(&g.positions, &g.faces[1].0));
+            g.ages.push((0, 1));
+            g
+        };
+        let modifier = Deformation { mode: ReadMode::Collision, ..straight(0.5, 1.) };
+        let mut g = seam();
+        apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
+        assert!(g.faces.len() > 2);
+        let mut slots = Slots::default();
+        slots.unknown = true;
+        let mut g = seam();
+        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut slots).unwrap_err();
+        assert!(error.to_string().contains("unknown vertex order"), "{error}");
+        assert_eq!(g.faces, seam().faces);
+    }
+
+    // The first copy reuses the source slots, last freed first. Later copies
+    // follow in order. Copied edges keep the direction of their source.
+    #[test]
+    fn deformations_reuse_vertex_slots_and_keep_edge_directions() {
+        let mut slots = Slots::default();
+        let mut g = [strip(0.)];
+        slots.sync(&g);
+        assert_eq!(slots.replace(&g, &[(0, 0)], 6), [0, 3, 2, 1, 4, 5]);
+        let mut slots = Slots::default();
+        g[0].edges = vec![[0, 3]];
+        slots.sync(&g);
+        assert!(slots.reversed(0, [3, 0]) && !slots.reversed(0, [1, 2]));
+        assert_eq!(slots.replace(&g, &[(0, 0)], 4), [3, 0, 2, 1]);
     }
 }
