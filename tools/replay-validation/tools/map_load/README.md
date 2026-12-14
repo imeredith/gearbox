@@ -95,10 +95,16 @@ To scan new downloads, pass the log of the watcher to the executable that the ba
 built. Any list of maps and `.Replay.Gbx` files works. A replay is checked through
 its embedded map.
 
-```sh
-scan=tools/map_load/.cache/gearbox-COMMIT/target/release/examples/missing_items
-jq -r 'select(.stage!="skipped")|.path' live-maps.jsonl | "$scan" "$PACKS" > missing-items.jsonl
-jq -c 'select(.result!="complete")' missing-items.jsonl
+```bash
+(
+  set -eo pipefail
+  scan=tools/map_load/.cache/gearbox-COMMIT/target/release/examples/missing_items
+  out=$(mktemp ./missing-items.XXXXXX)
+  trap 'rm -f "$out"' EXIT
+  jq -r 'select(.stage!="skipped")|.path' live-maps.jsonl | "$scan" "$PACKS" > "$out"
+  mv "$out" missing-items.jsonl
+  jq -c 'select(.result!="complete")' missing-items.jsonl
+)
 ```
 
 Each file gives one row. `result` is `missing` if any asset is missing, otherwise
@@ -112,18 +118,19 @@ with its `placements` and how many of them are `waypoints`, such as checkpoints.
 | `listed_missing` | The embedded list has the name, but the file is absent |
 | `uninspectable` | Neither can be shown. `reason` says why, such as two files with one name, an embedded file that isn't an item, or no packs for the item's environment |
 
-- Exit 0 means that every file has a row, not that the maps are complete. A nonzero
-  exit means the output is incomplete.
+- Exit 0 means that every file has a row. Check the result on each row for missing
+  assets. The example preserves the previous output if the log or scan fails.
 - Use the full game's Packs. The scan refuses a folder without Stadium items, since
   every official item would look missing.
 - `complete` covers placed items and custom blocks only. Official blocks, textures and
   the contents of an embedded file aren't checked. The loader finds a damaged file.
+- An item at the root with a namesake in a subfolder can be marked uninspectable.
 - The author's own installation may have the missing items. The scan sees only the
   map and the packs.
 - A missing item says nothing about a replay. Never add geometry for it, and never
   count the map as a fix.
 
-On 10,992 archived maps and replays, the scan reported three maps as missing items:
+The scan found missing items on three maps among 10,992 archived maps and replays.
 150929 (1 placement), 209870 (70 placements, 10 of them checkpoints) and 276600
 (5 placements). It reported 187733 as uninspectable, since Gearbox `de5e721`
 can't parse it. The other 10,988 files were complete.
