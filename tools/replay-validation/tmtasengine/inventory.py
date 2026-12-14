@@ -22,6 +22,7 @@ from .reference import sha256
 
 SHA = re.compile(r"[0-9a-f]{64}")
 REPLAY = re.compile(r"([1-9][0-9]*)\.Replay\.Gbx", re.IGNORECASE)
+TERMINAL = {"server_error", "replay_error"}  # Never worth another server run.
 CARS = {"carsport", "carsnow", "carrally", "cardesert"}
 
 
@@ -72,7 +73,7 @@ def header(data):
 def server_result(row, digest):
     """Reduce a logged server run to a verdict, an error kind or None.
 
-    A crash without an executable hash can't be tied to this build.
+    An error without an executable hash can't be tied to this build.
     """
     data = row.get("server")
     if not isinstance(data, dict):
@@ -82,9 +83,10 @@ def server_result(row, digest):
         return None
     if "error" in data:
         error = str(data["error"])
-        if "server_error" not in (error, error_kind(error, server=True)):
+        kind = error if error in TERMINAL else error_kind(error, server=True)
+        if kind not in TERMINAL:
             return None
-        return {"error": "server_error" if hashes else "unattributed_server_error"}
+        return {"error": kind if hashes else f"unattributed_{kind}"}
     if not hashes:
         return None
     try:
@@ -104,6 +106,7 @@ class Inventory:
         self.missing = []
         self.reference = {}  # SHA-256: pinned row
         self.verdicts = defaultdict(list)  # SHA-256: distinct server results
+        self.known = None  # SHA-256s in earlier manifests, when supplied
 
     def add_input(self, kind, **details):
         label = f"{kind}-{1 + sum(i['kind'] == kind for i in self.inputs)}"
@@ -230,6 +233,15 @@ class Inventory:
                 used += 1
         self.add_input("results", sha256=digest, rows=len(rows), used=used)
 
+    def add_known(self, path):
+        """Note the files of an earlier manifest, so later ones can be listed as new."""
+        rows, digest = read_rows(path)
+        shas = {row.get("replaySha256") for row in rows}
+        if not all(isinstance(sha, str) and SHA.fullmatch(sha) for sha in shas):
+            raise ValueError(f"{path}: expected a replaySha256 on every row")
+        self.known = (self.known or set()) | shas
+        self.add_input("known", sha256=digest, rows=len(rows))
+
     def classify(self, sha, shas):
         """Describe one file. Any issue keeps an unpinned file out of both lists."""
         ids = self.files[sha]
@@ -258,10 +270,10 @@ class Inventory:
 
         errors = {r["error"] for r in self.verdicts[sha] if "error" in r}
         results = [r for r in self.verdicts[sha] if "error" not in r]
-        if "server_error" in errors:
-            issues.append("server_error")  # Never retried, whatever another log says.
-        elif errors and not results:
-            issues.append("unattributed_server_error")
+        if errors & TERMINAL:
+            issues += sorted(errors & TERMINAL)  # Never retried, whatever another log says.
+        elif not results:
+            issues += sorted(errors)
         if len(results) > 1:
             issues.append("conflicting_verdicts")
         elif results:
@@ -314,9 +326,27 @@ class Inventory:
         return rows, union, list(manifest.values())
 
 
+def outcome(row):
+    """Separate identity issues and changed times from results at the saved time."""
+    if row["issues"]:
+        return "excluded"
+    if "server" not in row:
+        return "unresolved"
+    server = row["server"]
+    changed = server["status"] == "valid" and server["timeMs"] != row["declaredMs"]
+    return "changed_time" if changed else server["status"]
+
+
 def write(inventory, output):
     rows, union, manifest = inventory.build()
     contents = {"inventory": rows, "reference": union, "unresolved": manifest}
+    new = None
+    if inventory.known is not None:
+        new = [{**r, "outcome": outcome(r)} for r in rows
+               if r["replaySha256"] not in inventory.known]
+        contents["new"] = new
+        for name in ("valid", "unresolved"):
+            contents[f"new-{name}"] = [r for r in new if r["outcome"] == name]
     summary = {
         "serverSha256": inventory.server,
         "inputs": inventory.inputs,
@@ -329,6 +359,8 @@ def write(inventory, output):
         ),
         "outputs": {},
     }
+    if new is not None:
+        summary["newOutcomes"] = Counter(r["outcome"] for r in new)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "inventory"
@@ -362,6 +394,8 @@ def main(argv=None):
                         help="untouched ID.Replay.Gbx file or folder")
     parser.add_argument("--results", **many, metavar="JSONL",
                         help="benchmark or archive_check log from the same server and packs")
+    parser.add_argument("--known", **many, metavar="JSONL",
+                        help="earlier manifest with replaySha256, to list files beyond it as new")
     parser.add_argument("--output", type=Path, required=True, metavar="DIR", help="new folder")
     args = parser.parse_args(argv)
     digest = args.server_sha256
@@ -392,6 +426,8 @@ def main(argv=None):
             inventory.add_originals(path)
         for path in args.results:
             inventory.add_results(path)
+        for path in args.known:
+            inventory.add_known(path)
         summary = write(inventory, output)
     except (OSError, KeyError, TypeError, ValueError, sqlite3.Error) as exc:
         parser.exit(1, f"Inventory failed: {exc}\n")

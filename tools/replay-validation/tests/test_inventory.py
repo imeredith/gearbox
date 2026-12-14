@@ -178,6 +178,49 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual([r["replayId"] for r in self.unresolved[0]["replays"]], [3, 4, 5, 6])
         self.assertEqual(self.union, [])
 
+    def test_replays_the_server_rejects_as_unreadable_are_not_retried(self):
+        shas = [self.replay(i) for i in (1, 2, 3)]
+        log = self.jsonl("log.jsonl", [
+            self.row(1, shas[0], {"error": "replay_error"}, serverSha256=self.digest),
+            self.row(2, shas[1], {"error": "replay_error"}),
+            self.row(3, shas[2], {"error": "replay_error"}, serverSha256="f" * 64),
+        ])
+        rows = self.run_tool(*self.sample(1, 2, 3), "--results", log)
+        self.assertEqual([rows[s]["issues"] for s in shas],
+                         [["replay_error"], ["unattributed_replay_error"], []])
+        self.assertEqual([r["replayId"] for r in self.unresolved[0]["replays"]], [3])
+
+    def test_known_manifests_separate_new_files_by_outcome(self):
+        shas = {i: self.replay(i, **kw) for i, kw in {
+            1: {}, 2: {}, 3: {"salt": "same"}, 4: {}, 5: {}, 6: {"uid": "other"}, 7: {"ms": 30},
+            8: {}, 9: {"salt": "same"}, 10: {},
+        }.items()}
+        pinned = self.jsonl("ref.jsonl", [self.row(10, shas[10])])
+        known = self.jsonl("known.jsonl", [self.row(1, shas[1]), self.row(3, shas[3])])
+        log = self.jsonl("log.jsonl", [
+            self.row(1, shas[1]), self.row(2, shas[2]),
+            self.row(4, shas[4], self.verdict(timeMs=19)),
+            self.row(5, shas[5], self.verdict(status="dnf", timeMs=None)),
+            self.row(6, shas[6]), self.row(7, shas[7]),
+        ])
+        args = ["--reference", pinned, *self.sample(*range(1, 11)), "--results", log]
+        self.run_tool(*args, output="plain")
+        self.assertFalse((self.out / "new.jsonl").exists())
+        self.assertNotIn("newOutcomes", self.summary)
+        self.run_tool(*args, "--known", known, output="known")
+
+        def ids(name):
+            return [json.loads(s)["replayId"] for s in (self.out / name).read_text().splitlines()]
+
+        new = [json.loads(s) for s in (self.out / "new.jsonl").read_text().splitlines()]
+        self.assertEqual({r["replayId"]: r["outcome"] for r in new}, {
+            2: "valid", 4: "changed_time", 5: "dnf", 6: "excluded", 7: "excluded",
+            8: "unresolved", 10: "valid",
+        })  # 9 repeats known bytes under another ID.
+        self.assertEqual((ids("new-valid.jsonl"), ids("new-unresolved.jsonl")), ([2, 10], [8]))
+        self.fails("replaySha256", *args, "--known", self.jsonl("bad.jsonl", [{"replayId": 1}]),
+                   output="bad")
+
     def test_duplicates_and_conflicts(self):
         same = self.replay(1, salt="same")
         self.replay(2, salt="same")

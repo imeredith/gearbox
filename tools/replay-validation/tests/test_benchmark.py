@@ -45,6 +45,13 @@ class BenchmarkTests(unittest.TestCase):
                 self.assertEqual(error_kind(message), "replay_error")
         self.assertEqual(error_kind("Error: decode embedded map\n\nCaused by:\n    bad chunk"), "adapter_error")
 
+    def test_incomplete_race_is_terminal_only_as_a_server_verdict(self):
+        message = "No validated result for 224087.Replay.Gbx: incomplete race\n\nStarting Trackmania"
+        self.assertEqual(error_kind(message, server=True), "replay_error")
+        self.assertEqual(error_kind(message), "adapter_error")
+        self.assertEqual(error_kind("Timed out\n" + message, server=True), "transient")
+        self.assertEqual(error_kind(message.replace("incomplete race", "unknown"), server=True), "transient")
+
     def test_counts_required(self):
         for field in ["respawns", "checkpoints"]:
             with self.subTest(field=field):

@@ -121,9 +121,20 @@ Files are matched by SHA-256, and a duplicate upload appears once. An unpinned f
 | `conflicting_verdicts` | Logs disagree about the same bytes |
 | `vehicle` | The header names a car outside Stadium, Snow, Rally and Desert |
 | `server_error` | This server crashed on these bytes. Don't retry it |
-| `unattributed_server_error` | A server crashed, but the log doesn't identify the build |
+| `replay_error` | This server can't read the replay. Don't retry it |
+| `unattributed_server_error`, `unattributed_replay_error` | The same, but the log doesn't identify the build |
 
 Pinned rows stay in the union even with an issue, which the inventory reports. The union also keeps non-finishes, rejections and changed times as regression controls, so it is not a list of qualifying runs. Pinned error text is copied as is, so check it before sharing the union. The header doesn't show extra ghosts, input streams or car switches. The adapter and `pr_summary` check those and the qualifying rules later.
+
+To list what arrived after an earlier freeze, add `--known OLD.jsonl` for each of its manifests. Any JSONL with a `replaySha256` on every row works, including a pinned reference or an earlier `inventory.jsonl`. Files are compared by hash, so a known run uploaded again under another ID isn't new. This adds three outputs.
+
+| Output | Contents |
+| --- | --- |
+| `new.jsonl` | Every file beyond the known manifests, with an `outcome`: `valid`, `changed_time`, `dnf`, `invalid`, `unknown`, `unresolved` or `excluded` |
+| `new-valid.jsonl` | Those the server accepted at the listed and saved time, with a matching map UID |
+| `new-unresolved.jsonl` | Those with a clean identity and no server result |
+
+`changed_time` is a valid run whose server time differs from its recording. `excluded` rows name their mismatch in `issues`. New rows that are already pinned keep the `reference` disposition. To repeat a result while downloads continue, run on a copy of the archive and logs.
 
 To check the unresolved files later, run the server through `benchmark` and pass its log back with `--results`.
 

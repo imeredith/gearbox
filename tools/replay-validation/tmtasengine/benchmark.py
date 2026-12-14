@@ -55,6 +55,10 @@ def error_kind(message, *, server=False):
         return detail
     if server and detail.partition(":")[0] in ("server exited with -11", "server exited with -6"):
         return "server_error"
+    if server and re.fullmatch(
+        r"no validated result for .+\.replay\.gbx: incomplete race", detail.partition("\n")[0].rstrip()
+    ):
+        return "replay_error"
     if "map uid mismatch" in detail:
         return "identity"
     if any(k in detail for k in (
