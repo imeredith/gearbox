@@ -435,7 +435,7 @@ fn apply(
         // order. The first vertex on each nearly coincident plane sets its frame.
         ids.clear();
         for &(part, face) in &source_faces {
-            let index = selected[part].0;
+            let index = parts[part].0;
             for &v in &geometry[index].faces[face].0 {
                 if seen.remove(&(index, v)) {
                     ids.push((index, v));
@@ -1486,6 +1486,20 @@ mod tests {
             assert_eq!(middle.len(), 2);
             assert!(middle.iter().all(|z| (z - expected).abs() < 1e-6), "{middle:?}");
         }
+    }
+
+    #[test]
+    fn short_collision_guide_accepts_more_groups_than_references() {
+        let mut g = strip(0.);
+        g.group_parents = vec![u32::MAX, 0];
+        g.faces.push((g.faces[0].0.clone(), 9));
+        g.face_groups = vec![0, 1];
+        g.face_uvs.push(g.face_uvs[0].clone());
+        g.normals.push(g.normals[0]);
+        g.ages.push((0, 1));
+        let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 0.49) };
+        apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier, &mut Slots::default()).unwrap();
+        assert_eq!(g.face_groups, [1, 0]);
     }
 
     #[test]
