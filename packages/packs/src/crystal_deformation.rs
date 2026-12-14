@@ -351,11 +351,7 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
     if ids.is_empty() {
         return Ok(());
     }
-    ensure!(
-        matches!(modifier.guides.len(), 1 | 2),
-        "crystal deformation needs one or two explicit guides, found {}",
-        modifier.guides.len()
-    );
+    ensure!(!modifier.guides.is_empty(), "crystal deformation needs at least one explicit guide");
     let at = |&(i, v): &(usize, u32)| geometry[i].positions[v as usize];
     let positions: Vec<_> = ids.iter().map(at).collect();
     let (mut center, mut half, export_center) = bounds(&positions);
@@ -1259,6 +1255,33 @@ mod tests {
     }
 
     #[test]
+    fn long_guide_chains_follow_every_bend_and_weld_every_seam() {
+        for mode in [ReadMode::Compile, ReadMode::Collision] {
+            let mut g = strip(0.);
+            let mut modifier = Deformation { mode, ..straight(0., 21.) };
+            // Equal chords put every shared seam on a guide. Bend alternate guides sideways.
+            modifier.guides = (1..=21)
+                .map(|i| {
+                    let mut guide = modifier.transform;
+                    guide[9] = (i % 2) as f32 * 0.25;
+                    guide[11] = i as f32;
+                    guide
+                })
+                .collect();
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            assert_eq!(g.faces.len(), 21);
+            for ((face, _), guide) in g.faces.iter().zip(&modifier.guides) {
+                let end = g.positions[face[3] as usize];
+                assert!(length(difference(end, [guide[9], 0., guide[11]])) < 1e-4, "{end:?} {guide:?}");
+            }
+            for pair in g.faces.windows(2) {
+                assert_eq!(pair[0].0[2], pair[1].0[1]);
+                assert_eq!(pair[0].0[3], pair[1].0[0]);
+            }
+        }
+    }
+
+    #[test]
     fn two_guides_bend_the_shared_seam_and_keep_both_faces() {
         let mut g = strip(0.);
         let mut modifier = straight(0., 2.);
@@ -1289,7 +1312,10 @@ mod tests {
         assert!(error.to_string().contains("guide segment"), "{error}");
         modifier.guides.push(modifier.guides[0]);
         let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
-        assert!(error.to_string().contains("found 3"), "{error}");
+        assert!(error.to_string().contains("guide segment"), "{error}");
+        modifier.guides.clear();
+        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
+        assert!(error.to_string().contains("explicit guide"), "{error}");
         assert_eq!(g.positions, original.positions);
         assert_eq!(g.faces, original.faces);
         assert_eq!(g.ages, original.ages);
