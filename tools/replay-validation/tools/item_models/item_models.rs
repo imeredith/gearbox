@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! item_models PACKS MAP [--match TEXT]
+//! item_models PACKS MAP_OR_REPLAY [--match TEXT]
 //!
 //! Prints every anchored item whose model matches TEXT, where its model was
 //! found (map or packs), the decoded model tree and the raw node list of each
 //! file it reaches. Offline and read only. Run with a private XDG_CACHE_HOME.
-use gearbox_gbx::Map;
+mod input;
 use gearbox_packs::catalog::{Catalog, EntModel, PAKS, Source};
 use gearbox_packs::packs::PackSet;
 use std::{
@@ -43,7 +43,7 @@ fn tree(models: &[&Catalog], model: &EntModel, depth: usize, files: &mut BTreeSe
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let packs = PackSet::open(Path::new(&args[0]))?;
-    let map = Map::parse(&fs::read(&args[1])?)?;
+    let map = input::map(&args[1], &fs::read(&args[1])?)?;
     let wanted = args.iter().position(|a| a == "--match").map(|i| args[i + 1].as_str()).unwrap_or("");
     let assets = gearbox_packs::assets::Assets::from_packs(&packs, &PAKS)?;
     let names: Vec<(String, String)> =

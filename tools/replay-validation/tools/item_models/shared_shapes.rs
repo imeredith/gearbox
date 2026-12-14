@@ -7,7 +7,8 @@
 //! catalog resolves them. Prints one JSON line per file with such links, with
 //! the number of placements of the owning item, then a count. An argument of
 //! `--packs` after PACKS scans the game packs instead of standard input.
-use gearbox_gbx::{Map, Replay, reader::Reader};
+mod input;
+use gearbox_gbx::reader::Reader;
 use gearbox_packs::{
     nodes::{Layout, layout},
     packs::PackSet,
@@ -95,12 +96,7 @@ fn main() -> anyhow::Result<()> {
         for line in io::stdin().lines() {
             let path = line?;
             let bytes = fs::read(&path)?;
-            let map = if path.to_ascii_lowercase().ends_with(".replay.gbx") {
-                Replay::parse(&bytes).and_then(|r| r.embedded_map())
-            } else {
-                Map::parse(&bytes)
-            };
-            let Ok(map) = map else {
+            let Ok(map) = input::map(&path, &bytes) else {
                 failed += 1;
                 continue;
             };

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //!
-//! moving_bodies PACKS MAP
+//! moving_bodies PACKS MAP_OR_REPLAY
 //!
 //! Prints each moving solid a map registers: its collision shape, the path it
 //! sweeps in a minute and the map blocks whose cells that path crosses.
+mod input;
 use gearbox_engine::static_world::{Geometry, Shape};
-use gearbox_gbx::Map;
 use gearbox_packs::packs::PackSet;
 use std::{collections::BTreeMap, env, fs, path::Path};
 
@@ -36,7 +36,7 @@ fn describe(shapes: &[Shape], id: u32) -> (String, Vec<[f32; 3]>) {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
     let packs = PackSet::open(Path::new(&args[0]))?;
-    let map = Map::parse(&fs::read(&args[1])?)?;
+    let map = input::map(&args[1], &fs::read(&args[1])?)?;
     let session = gearbox_world::Prepared::new(&map, &packs)?.open(Default::default())?;
     let shapes = &session.world.statics.shapes;
     println!("{:?} moving bodies {}", map.uid, session.dyna.constraints.len());
