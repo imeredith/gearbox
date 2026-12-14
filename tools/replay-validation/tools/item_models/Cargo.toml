@@ -1,0 +1,27 @@
+[package]
+name = "item-collision-tools"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+gearbox-engine = { path = "../../../../packages/engine" }
+gearbox-gbx = { path = "../../../../packages/gbx" }
+gearbox-packs = { path = "../../../../packages/packs" }
+gearbox-world = { path = "../../../../packages/world" }
+
+[workspace]
+
+[[bin]]
+name = "item_models"
+path = "item_models.rs"
+
+[[bin]]
+name = "moving_bodies"
+path = "moving_bodies.rs"
+
+[[bin]]
+name = "shared_shapes"
+path = "shared_shapes.rs"

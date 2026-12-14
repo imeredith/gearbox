@@ -117,6 +117,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Question | Tool |
 | --- | --- |
 | Does a map prepare and open, even without replays? | [Incremental map loader](tools/map_load/) |
+| Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
 | Did the route or a split change? | [Trajectory comparison](tools/trajectory/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
 | Which contact branch ran, and what did the solver return? | [Turnstile trace for 233624](tools/turnstile/) |
