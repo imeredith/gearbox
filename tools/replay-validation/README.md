@@ -57,6 +57,23 @@ python3 -m tmtasengine.batch --reference "$ref" --replays "$files" \
 - It runs one replay at a time. In a 25-replay trial with a warm catalog cache, the batch adapter took about 17 seconds and peaked at 950 MiB. The single-file adapter took about 37 seconds and peaked at 830 MiB. `qualify --jobs N` can still finish sooner if several workers are allowed.
 - `simSha256` names the batch executable, so it differs from a `qualify` log of the same checkout. Use either tool for either side of a comparison.
 
+### Run only the replays added to a reference
+
+When a reference grows, pass the earlier results of the same adapter with `--seed-from`. Both `qualify` and `batch` accept it, and it can be repeated. Only replays without a usable earlier result run. The output covers the whole new reference in its order, as a full run would.
+
+```bash
+python3 -m tmtasengine.batch --reference "$new_ref" --replays "$files" \
+  --batch .cache/batch/KEY/tmtas-batch --seed-from .cache/after.jsonl --output .cache/after-new.jsonl
+```
+
+**Use seeds only from runs with the same packs.** The logs don't record packs, so this can't be checked. Run everything again after a game update.
+
+- A result is reused when its replay ID, replay SHA-256 and adapter SHA-256 all match. Every replay file is still hashed against the reference, including the reused ones, and the complete output gets the usual checks.
+- A replay whose bytes changed runs again. So does one that ended with a `transient` or `adapter_error`, as either can be a passing fault. Recorded `identity`, `replay_error` and `unsupported_vehicle` errors are reused.
+- The command stops, without running anything or touching the output, if a seed log is incomplete, repeats an ID, lacks a hash, comes from another adapter or names a different map for the same file. Two logs that disagree about the same file also stop it.
+- `qualify` and `batch` results can't seed each other, since their adapters have different hashes. Prefer `--batch` or `--sim` with the saved executable. A rebuild with `--gearbox` may change the hash.
+- `batch --verify` still runs every replay in both adapters. It also compares each seeded result with the new run and stops at a difference, so it audits a seed log rather than saving time.
+
 A replay over 120 seconds or a lost adapter process stops the command and leaves the previous output in place. The regular tests use a stand-in adapter. `TM_TEST_BUILD=1 python3 -m unittest tests.test_batch` also compiles the fork loop against stub packages. It needs cached Cargo dependencies but no game files.
 
 ## Collect or resume an archive

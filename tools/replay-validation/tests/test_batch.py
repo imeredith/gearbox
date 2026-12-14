@@ -162,7 +162,7 @@ class BatchTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "differ for 1.Replay.Gbx"):
                     runner.simulate(None, None, path)
 
-    def cli(self, contents):
+    def cli(self, contents, *options):
         rows = []
         for rid, content in contents.items():
             path = self.replay(rid, content)
@@ -172,7 +172,7 @@ class BatchTests(unittest.TestCase):
             ))
         (self.root / "server.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         argv = ["batch", "--reference", self.root / "server.jsonl", "--output", self.root / "out.jsonl",
-                "--packs", self.root, "--batch", self.exe]
+                "--packs", self.root, "--batch", self.exe, *options]
         single_run = benchmark.simulate
         with patch.object(sys, "argv", list(map(str, argv))), redirect_stderr(io.StringIO()) as err:
             try:
@@ -189,6 +189,50 @@ class BatchTests(unittest.TestCase):
         self.assertEqual([r["id"] for r in rows], [2, 1])
         self.assertEqual([r["data"] for r in rows], [{"error": "replay_error"}, self.value])
         self.assertEqual({r["simSha256"] for r in rows}, {reference.sha256(self.exe)})
+
+    def seed(self, content, **changes):
+        """Save the result of one replay as a seed log, with any changes."""
+        self.cli({1: content})
+        seed = (self.root / "out.jsonl").rename(self.root / "seed.jsonl")
+        seed.write_text(json.dumps({**json.loads(seed.read_text()), **changes}) + "\n")
+        return seed
+
+    def test_seeded_replay_is_not_sent_to_the_adapter(self):
+        good = dict(code=0, stdout=json.dumps(self.value), stderr="")
+        # A replay containing "die" would stop the adapter and fail the run.
+        seed = self.seed(good, replaySha256=reference.sha256(self.replay(1, "die")))
+        self.assertEqual(self.cli({2: good, 1: "die"}, "--seed-from", seed), "Reusing 1 of 2 results\n")
+        rows = list(map(json.loads, (self.root / "out.jsonl").read_text().splitlines()))
+        self.assertEqual([(r["id"], r["data"]) for r in rows], [(2, self.value), (1, self.value)])
+
+    def test_verify_reruns_and_compares_seeds(self):
+        single = self.root / "tmtas-sim"
+        single.write_text(f"#!/bin/sh\necho >> '{self.root}/runs'\necho '{json.dumps(self.value)}'\n")
+        single.chmod(0o700)
+        text = json.dumps(dict(code=0, stdout=json.dumps(self.value) + "\n", stderr=""))
+        contents = {2: text + " ", 1: text}
+        output = self.root / "out.jsonl"
+        options = "--seed-from", self.seed(text), "--verify"
+        self.assertEqual(self.cli(contents, *options), "Rechecking 1 of 2 results\n")
+        self.assertEqual((self.root / "runs").read_text(), "\n\n")
+        before = output.read_bytes()
+        output.unlink()
+        self.seed(text, data=dict(self.value, timeMs=19))
+        output.write_bytes(before)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            self.cli(contents, *options)
+        self.assertIn("Replay 1 no longer gives its seeded result", str(stop.exception.__context__))
+        self.assertEqual(output.read_bytes(), before)
+
+    def test_single_file_result_cannot_seed_the_batch_adapter(self):
+        good = dict(code=0, stdout=json.dumps(self.value), stderr="")
+        single = self.root / "tmtas-sim"
+        single.write_bytes(b"single")
+        seed = self.seed(good, simSha256=reference.sha256(single))
+        with self.assertRaises(SystemExit) as stop:
+            self.cli({1: good}, "--seed-from", seed)
+        self.assertIn("used another adapter", str(stop.exception.__context__))
+        self.assertFalse((self.root / "out.jsonl").exists())
 
     def test_lost_process_and_timeout_keep_previous_output(self):
         output = self.root / "out.jsonl"

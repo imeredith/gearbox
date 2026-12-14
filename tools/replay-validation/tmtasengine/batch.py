@@ -186,8 +186,10 @@ def main():
     source.add_argument("--batch", type=Path, help="prebuilt tmtas-batch")
     parser.add_argument(
         "--verify", action="store_true",
-        help="also run the tmtas-sim beside the batch adapter on every replay and stop at a difference",
+        help="also run the tmtas-sim beside the batch adapter on every replay, seeded or not, "
+        "and stop at a difference",
     )
+    qualify.add_seed_option(parser)
     args = parser.parse_args()
     single_run = benchmark.simulate
     try:
@@ -197,7 +199,8 @@ def main():
             # qualify keeps the hashing, error and output rules. Only this process is affected.
             benchmark.simulate = batch.simulate
             qualify.qualify(
-                args.reference, args.replays or args.reference.parent, args.output, exe, args.packs
+                args.reference, args.replays or args.reference.parent, args.output, exe, args.packs,
+                seed_from=args.seed_from, recheck=args.verify,
             )
     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Qualification failed: {exc}\n")
