@@ -40,6 +40,53 @@ class TrajectoryTest(unittest.TestCase):
         self.assertAlmostEqual(result["positions"]["maxError"]["errorMm"], 5)
         self.assertEqual(result["splits"]["differences"], [])
 
+    def test_roll_in_uses_trace_clock_and_preserves_later_drift(self):
+        self.run_data.update(
+            respawns=1, respawnMs=[100], declaredMs=1120, timeMs=1120, endMs=1120,
+            saved=[[t, [0, 0, 0]] for t in (90, 100, 150, 1100, 1110)],
+            trace=[[100, [0, 0, 0]], [110, [80, 0, 0]], [160, [0, 0, 0]],
+                   [1110, [20, 0, 0]], [1120, [0.004, 0, 0]]],
+        )
+        result = compare(self.run_data, 10)
+        coverage = result["coverage"]
+        self.assertEqual(coverage["respawnWindowsMs"], [[100, 1110]])
+        self.assertEqual(coverage["excludedRespawnSamples"], 3)
+        self.assertEqual(coverage["compared"], 2)
+        positions = result["positions"]
+        self.assertEqual((positions["equalMm"], positions["differentMm"]), (1, 1))
+        self.assertEqual(positions["firstDivergence"]["traceMs"], 1120)
+        self.assertAlmostEqual(positions["maxError"]["errorMm"], 4)
+        self.assertEqual(result["splits"]["differences"], [])
+
+    def test_repeated_input_extends_animation_but_counts_once(self):
+        self.run_data.update(
+            respawns=1, respawnMs=[0, 300], declaredMs=1320, timeMs=1320, endMs=1320,
+            saved=[[t, [0, 0, 0]] for t in (500, 1310, 1320)],
+            trace=[[t, [1, 0, 0]] for t in (500, 1310, 1320)],
+        )
+        result = compare(self.run_data, 0)
+        self.assertEqual(result["coverage"]["excludedRespawnSamples"], 2)
+        self.assertEqual(result["positions"]["firstDivergence"]["traceMs"], 1320)
+        self.assertEqual(result["run"]["respawns"], 1)
+
+    def test_immediate_restart_does_not_mask_positions(self):
+        self.run_data.update(respawns=1, respawnMs=[0], immediateRespawnMs=[0])
+        result = compare(self.run_data, 0)
+        self.assertEqual(result["coverage"]["respawnWindowsMs"], [])
+        self.assertEqual(result["positions"]["differentMm"], 1)
+
+    def test_reject_invalid_respawn_times(self):
+        for fields in ({}, {"respawnMs": None}, {"respawnMs": []},
+                       {"respawnMs": [True]}, {"respawnMs": [-10]},
+                       {"respawnMs": [1]}, {"respawnMs": [110]},
+                       {"respawnMs": [20, 10], "respawns": 2},
+                       {"respawnMs": [10, 10], "respawns": 2},
+                       {"respawnMs": [10], "immediateRespawnMs": [20]}):
+            data = dict(self.run_data, respawns=1)
+            data.update(fields)
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                compare(data, 0)
+
     def test_splits_keep_indices_and_missing_values(self):
         self.run_data["declaredSplits"] = [51, None, 110]
         result = compare(self.run_data, 10)

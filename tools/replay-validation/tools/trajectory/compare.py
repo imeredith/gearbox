@@ -48,6 +48,40 @@ def split_report(saved, actual):
     return {"savedCount": len(saved), "gearboxCount": len(actual), "differences": changes}
 
 
+def respawn_windows(data):
+    count = integer(data["respawns"])
+    times = data.get("respawnMs", [])
+    immediate = data.get("immediateRespawnMs", [])
+    if not isinstance(times, list):
+        raise ValueError("expected respawnMs array")
+    if not isinstance(immediate, list):
+        raise ValueError("expected immediateRespawnMs array")
+    for events in (times, immediate):
+        previous = -1
+        for start in events:
+            if not previous < integer(start) < data["endMs"] or start % 10:
+                raise ValueError("expected increasing in-run respawn times on 10 ms ticks")
+            previous = start
+    if not set(immediate).issubset(times):
+        raise ValueError("immediateRespawnMs must be a subset of respawnMs")
+    # Retriggers during a freeze share the release but can restart the animation.
+    release = counted = 0
+    windows = []
+    for start in times:
+        if start >= release:
+            counted += 1
+            if start in immediate:
+                continue
+            release = start + 1000
+        elif start in immediate:
+            raise ValueError("immediate restart during pending respawn")
+        # Post-step trace times include the tick just after the animation.
+        windows.append([start, start + 1010])
+    if counted != count:
+        raise ValueError("respawnMs inconsistent with respawn count")
+    return windows
+
+
 def compare(data, offset):
     if integer(offset) not in (0, 10):
         raise ValueError("offset must be 0 or 10 ms")
@@ -55,8 +89,6 @@ def compare(data, offset):
         raise ValueError("missing map UID")
     if data["playerModel"] not in ("CarSport", "CarSnow", "CarRally", "CarDesert"):
         raise ValueError("unsupported player model")
-    if integer(data["respawns"]) < 0:
-        raise ValueError("negative respawn count")
     finish = integer(data["declaredMs"])
     if finish <= 0:
         raise ValueError("missing saved finish")
@@ -70,6 +102,8 @@ def compare(data, offset):
     if splits["gearboxCount"] != integer(data["checkpoints"]):
         raise ValueError("checkpoint count mismatch")
 
+    windows = respawn_windows(data)
+    excluded = 0
     missing = []
     paired = []
     first = worst = None
@@ -82,6 +116,8 @@ def compare(data, offset):
             after += 1
         elif tick not in trace:
             missing.append(tick)
+        elif any(start < tick <= end for start, end in windows):
+            excluded += 1
         else:
             paired.append(tick)
             actual = trace[tick]
@@ -104,6 +140,7 @@ def compare(data, offset):
         "coverage": {
             "offsetMs": offset, "saved": len(saved), "beforeStart": before,
             "afterFinish": after, "missingTraceMs": missing, "compared": len(paired),
+            "respawnWindowsMs": windows, "excludedRespawnSamples": excluded,
             "firstTraceMs": paired[0] if paired else None,
             "lastTraceMs": paired[-1] if paired else None,
             "finishGapMs": finish - paired[-1] if paired else None,

@@ -36,6 +36,20 @@ or arguments.
   `[timeMs, [x, y, z]]` rows in metres. Saved positions come from the
   ghost. Trace positions use Gearbox's 0.001 m quantization after each step.
   Keep both arrays and the run metadata together.
+* `respawnMs` contains the pre-step race times of applied respawn inputs,
+  in strictly increasing, nonnegative 10 ms ticks before `endMs`.
+  Repeated inputs during a 1000 ms freeze share its original release and
+  count as one Gearbox respawn, but each can restart the ghost animation.
+  `immediateRespawnMs` lists the subset with no delay (defaults to empty).
+  Older traces without `respawnMs` are usable only when `respawns` is zero.
+* During a delayed respawn the ghost animates the approach while Gearbox
+  holds the car at the respawn pose. For each such time `r`, coverage lists
+  `[r, r + 1010]` in `respawnWindowsMs`. The exclusion uses shifted trace time
+  `r < traceMs <= r + 1010` to include the first tick after the 1000 ms freeze.
+  `excludedRespawnSamples` counts paired samples in these windows once.
+  They contribute to neither position statistics nor compared-sample
+  coverage, so gaps can span a respawn. Missing ticks remain visible and
+  splits are compared independently. Drift inside a window is unassessed.
 * Look up exactly `traceMs = savedMs + offsetMs` in the inclusive interval
   from zero through `declaredMs`, the saved finish. Countdown and later
   samples are counted separately. No interpolation or extrapolation is used.

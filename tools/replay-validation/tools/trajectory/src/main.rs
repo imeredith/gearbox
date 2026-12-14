@@ -44,8 +44,18 @@ fn main() -> Result<()> {
     let duration = (i64::from(record.time_ms) - i64::from(record.run.t0)).max(0);
     let ticks = (duration as usize).div_ceil(10).max(record.run.controls.len());
     let mut trace = Vec::new();
+    let mut respawn_ms = Vec::new();
+    let mut immediate_ms = Vec::new();
     for tick in 0..ticks + 100 {
+        let start_ms = session.race_ms();
         ensure!(record.step(&mut session, tick), "respawn unavailable at tick {tick}");
+        // A repeated input can restart the saved animation without increasing the count.
+        if record.respawns.iter().any(|r| r.tick == tick) {
+            respawn_ms.push(start_ms);
+            if session.vehicle().frozen_until <= session.clock.now {
+                immediate_ms.push(start_ms);
+            }
+        }
         trace.push((session.race_ms(), session.vehicle().pos.quantize(0.001).to_array()));
         if session.race().is_some_and(|race| race.finish.is_some()) {
             break;
@@ -58,6 +68,7 @@ fn main() -> Result<()> {
             "saved": saved, "trace": trace, "playerModel": ghost.player_model,
             "mapUid": map.uid, "declaredMs": record.time_ms, "timeMs":race.finish,
             "checkpoints": race.checkpoints.len(), "respawns":session.respawn_count(),
+            "respawnMs": respawn_ms, "immediateRespawnMs": immediate_ms,
             "splits":race.checkpoints, "declaredSplits":ghost.checkpoints_ms,
             "endMs":session.race_ms(), "buildDate":record.build_date()
         })
