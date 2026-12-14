@@ -138,6 +138,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
 | Did the route or a split change? | [Trajectory comparison](tools/trajectory/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
+| Which contact value first differs within a time window? | [Contact window trace](tools/contact_window/) |
 | Which contact branch ran, and what did the solver return? | [Turnstile trace for 233624](tools/turnstile/) |
 | Which respawn presses reached the counter? | [Respawn trace](tools/respawn/) |
 | How did a checkpoint timestamp get rounded? | [Checkpoint trace for 60768](tools/cp3/) |
