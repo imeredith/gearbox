@@ -74,7 +74,27 @@ python3 -m tmtasengine.batch --reference "$new_ref" --replays "$files" \
 - `qualify` and `batch` results can't seed each other, since their adapters have different hashes. Prefer `--batch` or `--sim` with the saved executable. A rebuild with `--gearbox` may change the hash.
 - `batch --verify` still runs every replay in both adapters. It also compares each seeded result with the new run and stops at a difference, so it audits a seed log rather than saving time.
 
-A replay over 120 seconds or a lost adapter process stops the command and leaves the previous output in place. The regular tests use a stand-in adapter. `TM_TEST_BUILD=1 python3 -m unittest tests.test_batch` also compiles the fork loop against stub packages. It needs cached Cargo dependencies but no game files.
+### Resume an interrupted batch
+
+`--output` is only written once every replay has run. For a long run, add `--checkpoint` to `batch` so that finished results survive a killed worker. Run the same command again to continue.
+
+```bash
+python3 -m tmtasengine.batch --reference "$ref" --replays "$files" \
+  --batch .cache/batch/KEY/tmtas-batch --checkpoint .cache/after.partial.jsonl --output .cache/after.jsonl
+```
+
+**Resume only with the same packs.** As with seeds, the checkpoint doesn't record packs, so this can't be checked. Start a new checkpoint after a game update.
+
+- Each result is saved as its replay finishes. The output is still written once, at the end, and matches that of an uninterrupted run. Delete the checkpoint when you no longer need it. Until then, the same command reuses it.
+- Every replay file and the adapter are hashed again on each start. A checkpoint belongs to one adapter build. Its rows must match the replay IDs, file hashes and map IDs in the reference, which may have gained rows. Prefer `--batch`, since a rebuild with `--gearbox` may change the hash.
+- A last row cut short by the interruption is dropped and its replay runs again. Anything else in doubt stops the command before it runs a replay, with the checkpoint and output unchanged. That covers a malformed or repeated row, another adapter or file hash, and a result that conflicts with a seed log.
+- `transient` and `adapter_error` results aren't saved, so those replays run again on resume.
+- `--seed-from` can be combined with it. Seeded results aren't copied to the checkpoint, so keep the option when resuming. A checkpoint without a cut row can also seed another run, but one file can't be both.
+- `--verify` still runs every replay in both adapters and compares each saved result with the new run, so resuming with it saves no time. After a difference, don't reuse the checkpoint.
+- Give each shard its own checkpoint. A second run using the same file is refused while the first is active.
+- It protects against killed processes. A crash of the whole machine can still lose the latest rows.
+
+A replay over 120 seconds or a lost adapter process stops the command and leaves the previous output in place. With a checkpoint, the results before it are kept. The regular tests use a stand-in adapter. `TM_TEST_BUILD=1 python3 -m unittest tests.test_batch` also compiles the fork loop against stub packages. It needs cached Cargo dependencies but no game files.
 
 ## Collect or resume an archive
 

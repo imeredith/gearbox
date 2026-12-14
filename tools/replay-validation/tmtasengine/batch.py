@@ -190,6 +190,11 @@ def main():
         "and stop at a difference",
     )
     qualify.add_seed_option(parser)
+    parser.add_argument(
+        "--checkpoint", type=Path, metavar="JSONL",
+        help="save each result here as it finishes, and resume from it after an interruption. "
+        "Resume only with the same packs",
+    )
     args = parser.parse_args()
     single_run = benchmark.simulate
     try:
@@ -201,6 +206,7 @@ def main():
             qualify.qualify(
                 args.reference, args.replays or args.reference.parent, args.output, exe, args.packs,
                 seed_from=args.seed_from, recheck=args.verify,
+                checkpoint=args.checkpoint,
             )
     except (OSError, KeyError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"Qualification failed: {exc}\n")

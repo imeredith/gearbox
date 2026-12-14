@@ -1,11 +1,13 @@
 import io
 import json
 import os
+import resource
 import select
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -260,6 +262,280 @@ class BatchTests(unittest.TestCase):
         # The replay's own process must not outlive the run. Its pidfd is readable once it has
         # exited, which can be shortly after SIGKILL is sent. Unkilled, it would sleep for 60 s.
         self.assertTrue(select.select(children, [], [], 30)[0], "the replay outlived the run")
+
+
+# Also a stand-in for tmtas-batch. It logs each replay, and a file named after the replay tells it
+# to fail, so an interrupted replay keeps its bytes when the run is resumed.
+RESUMABLE = f"""#!{sys.executable}
+import os, signal, sys, time
+for line in sys.stdin:
+    path = line.rstrip("\\n")
+    name = os.path.basename(path).split(".")[0]
+    open(sys.argv[1] + "/ran", "a").write(name + " ")
+    fault = sys.argv[1] + "/fault" + name
+    fault = open(fault).read() if os.path.exists(fault) else ""
+    if fault == "hang":
+        time.sleep(60)
+    if fault == "late":
+        time.sleep(1.5)
+    if fault == "kill":
+        os.kill(os.getpid(), signal.SIGKILL)
+    print(fault if fault.startswith("{{") else open(path).read(), flush=True)
+"""
+
+
+class CheckpointTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.exe = self.root / "tmtas-batch"
+        self.exe.write_text(RESUMABLE)
+        self.exe.chmod(0o700)
+        self.reference, self.output = self.root / "server.jsonl", self.root / "out.jsonl"
+        self.log = self.root / "partial/checkpoint.jsonl"
+        self.rows = []
+        for rid in (4, 2, 3, 1):
+            value = dict(mapUid="map", declaredMs=20, timeMs=20 + rid, checkpoints=1, respawns=0)
+            reply = dict(code=0, stdout=json.dumps(value), stderr="")
+            if rid == 2:
+                reply = dict(code=1, stdout="", stderr="Error: ambiguous driver PRIVATE")
+            path = self.root / f"{rid}.Replay.Gbx"
+            path.write_text(json.dumps(reply))
+            self.rows.append(dict(
+                mapId=5, replayId=rid, mapUid="map", declaredMs=20, replaySha256=reference.sha256(path),
+                server=dict(value, status="valid", serverSha256="e" * 64),
+            ))
+        self.save_reference(self.rows)
+        self.assertEqual(self.run_batch(checkpoint=None), ([4, 2, 3, 1], ""))
+        self.full = self.output.read_bytes()
+        self.lines = self.full.splitlines(keepends=True)
+        self.output.write_bytes(b"prior")
+
+    def save_reference(self, rows):
+        self.reference.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def argv(self, *options, checkpoint=True):
+        if checkpoint:
+            options += "--checkpoint", self.log
+        return list(map(str, [
+            "batch", "--reference", self.reference, "--output", self.output, "--packs", self.root,
+            "--batch", self.exe, *options,
+        ]))
+
+    def ran(self):
+        """The replays that the adapter was given since the last call."""
+        path = self.root / "ran"
+        found = path.read_text().split() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return list(map(int, found))
+
+    def run_batch(self, *options, checkpoint=True):
+        with (
+            patch.object(sys, "argv", self.argv(*options, checkpoint=checkpoint)),
+            redirect_stderr(io.StringIO()) as err,
+        ):
+            batch.main()
+        return self.ran(), err.getvalue()
+
+    def refuse(self, message, *options):
+        """The run must fail with this message, keeping the previous output."""
+        with self.assertRaises(SystemExit) as stop:
+            self.run_batch(*options)
+        self.assertRegex(str(stop.exception.__context__), message)
+        self.assertEqual(self.output.read_bytes(), b"prior")
+        return self.ran()
+
+    def fault(self, rid, action):
+        path = self.root / f"fault{rid}"
+        path.write_text(action)
+        return path
+
+    def saved(self, *lines):
+        self.log.parent.mkdir(exist_ok=True)
+        self.log.write_bytes(b"".join(lines))
+
+    def edited(self, index, **changes):
+        return json.dumps({**json.loads(self.lines[index]), **changes}).encode() + b"\n"
+
+    def test_killed_command_resumes_to_the_same_output(self):
+        fault = self.fault(3, "hang")
+        argv = [sys.executable, "-m", "tmtasengine.batch", *self.argv()[1:]]
+        proc = subprocess.Popen(argv, cwd=benchmark.ROOT, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        deadline = time.monotonic() + 30
+        ran = self.root / "ran"
+        while not ran.exists() or ran.read_text() != "4 2 3 ":
+            self.assertLess(time.monotonic(), deadline, "the third replay did not start")
+            self.assertIsNone(proc.poll())
+            time.sleep(0.01)
+        # Another run can't share the checkpoint meanwhile.
+        ran.unlink()
+        self.assertEqual(self.refuse("another run is using this checkpoint"), [])
+        children = Path(f"/proc/{proc.pid}/task/{proc.pid}/children").read_text().split()
+        proc.kill()
+        self.assertEqual(proc.wait(30), -signal.SIGKILL)
+        for pid in map(int, children):  # The stub adapter sleeps on, as a real one finishes its replay.
+            os.kill(pid, signal.SIGKILL)
+        self.assertEqual(self.output.read_bytes(), b"prior")
+        self.assertEqual(self.log.read_bytes(), b"".join(self.lines[:2]))
+        fault.unlink()
+        self.assertEqual(self.run_batch(), ([3, 1], "Reusing 2 of 4 results\n"))
+        self.assertEqual(self.output.read_bytes(), self.full)
+        # A finished checkpoint holds every result, so nothing runs again.
+        self.output.unlink()
+        self.assertEqual(self.run_batch(), ([], "Reusing 4 of 4 results\n"))
+        self.assertEqual(self.output.read_bytes(), self.full)
+        self.assertEqual(self.log.read_bytes(), self.full)
+
+    def test_lost_adapter_keeps_completed_results(self):
+        fault = self.fault(3, "kill")
+        self.assertEqual(self.refuse("stopped early with exit -9"), [4, 2, 3])
+        fault.write_text(json.dumps(dict(code=-signal.SIGKILL, stdout="", stderr="")))
+        self.assertEqual(self.refuse("Gearbox exit -9"), [3])
+        self.assertEqual(self.log.read_bytes(), b"".join(self.lines[:2]))
+        fault.unlink()
+        self.assertEqual(self.run_batch()[0], [3, 1])
+        self.assertEqual(self.output.read_bytes(), self.full)
+
+    def test_late_reply_is_never_saved_as_the_next_replay(self):
+        self.fault(2, "late")
+        with patch.object(batch, "TIMEOUT", 1):
+            self.assertEqual(self.refuse("timed out"), [4, 2])
+        self.assertEqual(self.log.read_bytes(), self.lines[0])
+
+    def test_passing_faults_are_not_saved(self):
+        for code, stderr in ((-signal.SIGABRT, ""), (101, "Gearbox timed out")):
+            with self.subTest(code=code):
+                self.log.unlink(missing_ok=True)
+                fault = self.fault(3, json.dumps(dict(code=code, stdout="", stderr=stderr)))
+                self.run_batch()
+                self.assertNotEqual(self.output.read_bytes(), self.full)
+                self.assertEqual(self.log.read_bytes(), b"".join((*self.lines[:2], self.lines[3])))
+                fault.unlink()
+                self.assertEqual(self.run_batch()[0], [3])
+                self.assertEqual(self.output.read_bytes(), self.full)
+
+    def test_malformed_result_is_not_saved(self):
+        self.fault(2, json.dumps(dict(code=0, stdout='{"timeMs": 20}', stderr="")))
+        self.refuse("Replay 2: missing map UID")
+        self.assertEqual(self.log.read_bytes(), self.lines[0])
+
+    def test_row_cut_short_at_any_byte_runs_again(self):
+        row = self.lines[1]
+        for size in (1, 5, 6, 7, len(row) // 2, len(row) - 1):
+            with self.subTest(size=size):
+                self.saved(self.lines[0], row[:size])
+                ran, err = self.run_batch()
+                self.assertEqual(ran, [2, 3, 1])
+                self.assertIn("dropped an incomplete last row\nReusing 1 of 4 results\n", err)
+                self.assertEqual(self.output.read_bytes(), self.full)
+                self.assertEqual(self.log.read_bytes(), self.full)
+        for start in (b"", self.lines[0][:30]):
+            self.saved(start)
+            self.assertEqual(self.run_batch()[0], [4, 2, 3, 1])
+            self.assertEqual(self.log.read_bytes(), self.full)
+
+    def test_doubtful_checkpoint_is_refused_unchanged(self):
+        first, second = self.lines[:2]
+        for message, lines in {
+            "malformed or incomplete": [first, second[:40] + b"\n"],
+            "incomplete JSONL": [first, b"\0" * 20],
+            "malformed": [first, second[:40] + first],
+            "repeated": [first, second, first],
+            "replay 4 is repeated": [first, self.edited(0, data={"error": "identity"})],
+            "used another adapter": [first, self.edited(1, simSha256="f" * 64)],
+            "doesn't belong": [first, self.edited(1, replaySha256="f" * 64)],
+            "replay 9 doesn't belong": [first, self.edited(1, id=9)],
+            "replay 2 doesn't belong": [first, self.edited(1, data={"error": "transient"})],
+            "different map": [first, self.edited(1, map=6)],
+            "unknown error": [first, self.edited(1, data={"error": "Gearbox exit 1"})],
+            "both hashes": [first, b'{"id":2}\n'],
+            "missing replayId|missing id": [self.reference.read_bytes()],
+            # Nothing is repaired while another row is in doubt.
+            "another adapter": [self.edited(0, simSha256="f" * 64), second[:40]],
+        }.items():
+            with self.subTest(message):
+                self.saved(*lines)
+                self.assertEqual(self.refuse(message), [])
+                self.assertEqual(self.log.read_bytes(), b"".join(lines))
+
+    def test_changed_replay_or_adapter_stops_the_resume(self):
+        self.saved(*self.lines[:2])
+        path = self.root / "4.Replay.Gbx"
+        path.write_text(path.read_text() + " ")
+        self.assertEqual(self.refuse("SHA-256 mismatch"), [])
+        self.rows[0]["replaySha256"] = reference.sha256(path)
+        self.save_reference(self.rows)
+        self.assertEqual(self.refuse("replay 4 doesn't belong"), [])
+        self.exe.write_text(RESUMABLE + "# rebuilt\n")
+        self.assertEqual(self.refuse("used another adapter"), [])
+        self.assertEqual(self.log.read_bytes(), b"".join(self.lines[:2]))
+
+    def test_checkpoint_must_be_a_separate_file(self):
+        seed = self.root / "seed.jsonl"
+        seed.write_bytes(self.lines[0])
+        link = self.root / "link"
+        link.symlink_to(seed)
+        for path in (self.reference, self.output, self.exe, seed, link, self.root / "new.Replay.Gbx"):
+            before = path.read_bytes() if path.exists() else None
+            self.log = path
+            with self.subTest(path.name):
+                self.assertEqual(self.refuse("Choose a checkpoint separate", "--seed-from", seed), [])
+                self.assertEqual(path.read_bytes() if path.exists() else None, before)
+
+    def test_seeds_and_checkpoint_add_up(self):
+        seed = self.root / "seed.jsonl"
+        seed.write_bytes(self.lines[1])
+        fault = self.fault(1, "kill")
+        self.assertEqual(self.refuse("stopped early", "--seed-from", seed), [4, 3, 1])
+        # Only this run's own results are saved.
+        self.assertEqual(self.log.read_bytes(), self.lines[0] + self.lines[2])
+        fault.unlink()
+        # An overlapping log is fine when it agrees and stops the run when it doesn't.
+        seed.write_bytes(self.edited(0, data={"error": "identity"}))
+        self.assertEqual(self.refuse("conflicts with another", "--seed-from", seed), [])
+        seed.write_bytes(self.lines[0] + self.lines[1])
+        ran, err = self.run_batch("--seed-from", seed)
+        self.assertEqual((ran, err), ([1], "Reusing 3 of 4 results\n"))
+        self.assertEqual(self.output.read_bytes(), self.full)
+
+    def test_verify_rechecks_the_checkpoint(self):
+        single = self.root / "tmtas-sim"
+        single.write_text(f"""#!{sys.executable}
+import json, sys
+reply = json.load(open(sys.argv[2]))
+print(reply["stdout"], end="")
+print(reply["stderr"], end="", file=sys.stderr)
+sys.exit(reply["code"])
+""")
+        single.chmod(0o700)
+        self.saved(*self.lines[:2])
+        ran, err = self.run_batch("--verify")
+        self.assertEqual((ran, err), ([4, 2, 3, 1], "Rechecking 2 of 4 results\n"))
+        self.assertEqual(self.output.read_bytes(), self.full)
+        self.assertEqual(self.log.read_bytes(), self.full)
+        self.output.write_bytes(b"prior")
+        wrong = self.edited(0, data={"error": "identity"})
+        self.saved(wrong)
+        self.assertEqual(self.refuse("Replay 4 no longer gives its seeded result", "--verify"), [4])
+        # A replay on which the adapters differ is not saved.
+        self.saved(self.lines[0])
+        self.fault(3, json.dumps(dict(code=0, stdout="{}", stderr="")))
+        self.assertEqual(self.refuse("results differ for 3.Replay.Gbx", "--verify"), [4, 2, 3])
+        self.assertEqual(self.log.read_bytes(), b"".join(self.lines[:2]))
+
+    def test_failed_write_stops_and_can_be_resumed(self):
+        # A full disk can cut a row short without killing the run.
+        soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+        ignored = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+        self.addCleanup(signal.signal, signal.SIGXFSZ, ignored)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_FSIZE, (soft, hard))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(self.lines[0]) + 40, hard))
+        self.assertEqual(self.refuse("could not save replay 2"), [4, 2])
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
+        self.assertEqual(self.log.read_bytes(), self.lines[0] + self.lines[1][:40])
+        self.assertEqual(self.run_batch()[0], [2, 3, 1])
+        self.assertEqual(self.output.read_bytes(), self.full)
 
 
 @unittest.skipUnless(os.getenv("TM_TEST_BUILD"), "set TM_TEST_BUILD=1 to compile the fork loop")
