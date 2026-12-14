@@ -394,8 +394,10 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
         .collect();
     let (mut frames, _, limit) = source_frames(&positions, anchor, direction, width)?;
     transform_frames(&mut frames, &guides, limit)?;
-    let copies = if width == 0.0 { 1 } else { (arc_length(&frames) / width).round() as usize };
-    ensure!(copies > 0, "crystal deformation guide yields zero repeats");
+    let arc = arc_length(&frames);
+    ensure!(arc.is_finite() && arc > 0., "invalid crystal deformation arc length {arc}");
+    // A guide shorter than half a tile compresses the source into one copy.
+    let copies = if width == 0.0 { 1 } else { ((arc / width).round() as usize).max(1) };
     ensure!(copies <= u32::MAX as usize / ids.len(), "crystal deformation vertex count exceeds u32 indices");
     let mut lo = [f32::MAX; 3];
     let mut hi = [-f32::MAX; 3];
@@ -1045,13 +1047,27 @@ mod tests {
     }
 
     #[test]
+    fn short_guides_compress_one_tile() {
+        for mode in [ReadMode::Compile, ReadMode::Collision] {
+            let mut g = strip(0.);
+            let modifier = Deformation { mode, ..straight(0., 0.49) };
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            assert_eq!(g.faces.len(), 1);
+            let (face, material) = &g.faces[0];
+            assert_eq!(*material, 7);
+            assert_eq!(
+                face.iter().map(|&v| g.positions[v as usize][2]).collect::<Vec<_>>(),
+                [0., 0., 0.49, 0.49]
+            );
+        }
+    }
+
+    #[test]
     fn invalid_guides_fail_before_replacing_faces() {
         let mut g = strip(0.);
         let original = g.clone();
-        for (length, expected) in [(0., "guide length"), (0.1, "zero repeats")] {
-            let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0., length)).unwrap_err();
-            assert!(error.to_string().contains(expected), "{error}");
-        }
+        let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &straight(0., 0.)).unwrap_err();
+        assert!(error.to_string().contains("guide length"), "{error}");
         let mut modifier = straight(0., 1.);
         modifier.guides.push(modifier.guides[0]);
         let error = apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap_err();
