@@ -4,11 +4,16 @@ import argparse
 import hashlib
 import json
 import re
+import signal
 import sqlite3
 import subprocess
 from collections import defaultdict
 from contextlib import closing
 from pathlib import Path
+
+
+# Interrupts and resource kills must not become cached map failures.
+CRASH_SIGNALS = {signal.SIGABRT, signal.SIGBUS, signal.SIGFPE, signal.SIGILL, signal.SIGSEGV}
 
 
 def replay_index(directories):
@@ -32,7 +37,7 @@ def uid_conflict(row, uid):
 def results(rows, lines):
     for row, line in zip(rows, lines, strict=True):
         uid, stage, error = line.rstrip("\n").split("\t")
-        if stage not in {"ok", "map", "prepare", "open", "read"} or (stage == "ok") == bool(error):
+        if stage not in {"ok", "map", "prepare", "open", "read", "abort"} or (stage == "ok") == bool(error):
             raise ValueError(f"Invalid result for {row['path']}: {line}")
         result = dict(row, stage=stage, error=error, parsedUid=uid or None)
         if stage != "read" and uid_conflict(row, uid):
@@ -40,13 +45,54 @@ def results(rows, lines):
         yield result
 
 
-def load(rows, probe, packs):
+def run_probe(rows, probe, packs):
     paths = "".join(row["path"] + "\n" for row in rows)
-    proc = subprocess.run([probe, packs], input=paths, text=True, stdout=subprocess.PIPE, check=True)
-    return list(results(rows, proc.stdout.splitlines()))
+    proc = subprocess.run([probe, packs], input=paths.encode(), stdout=subprocess.PIPE)
+    if -proc.returncode not in CRASH_SIGNALS:
+        proc.check_returncode()
+        return list(results(rows, proc.stdout.decode().splitlines())), None
+
+    # Only newline-terminated records survived. Even a UTF-8 character can be cut short.
+    lines = proc.stdout.split(b"\n")[:-1]
+    if len(lines) >= len(rows):
+        proc.check_returncode()  # No input left to blame, e.g. an abort at shutdown.
+    complete = list(results(rows[:len(lines)], (line.decode() for line in lines)))
+    return complete, signal.Signals(-proc.returncode).name
+
+
+def load(rows, probe, packs):
+    loaded = []
+    while True:
+        complete, crash = run_probe(rows, probe, packs)
+        loaded.extend(complete)
+        if crash is None:
+            return loaded
+        if not complete:
+            # PackSet::open runs even without input. A startup crash is fatal.
+            run_probe([], probe, packs)
+        # A buffered probe may have lost earlier verdicts. Confirm the crash
+        # on one map in a fresh process before resuming the rest of the batch.
+        for i in range(len(complete), len(rows)):
+            row = rows[i]
+            single, failure = run_probe([row], probe, packs)
+            if failure is None:
+                loaded.extend(single)
+                continue
+            if failure != crash:
+                raise RuntimeError(f"Inconsistent load for {row['path']}: {crash} then {failure}")
+            loaded.extend(results([row], [f"\tabort\t{crash}"]))
+            rows = rows[i + 1:]
+            break
+        else:
+            path = rows[len(complete)]["path"]
+            raise RuntimeError(f"Inconsistent load: could not reproduce {crash} from {path}")
+        if not rows:
+            return loaded
 
 
 def verify_failures(failed, probe, packs):
+    # load already reproduced process crashes in isolation.
+    failed = [row for row in failed if row["stage"] != "abort"]
     if failed:
         for original, retry in zip(failed, load(failed, probe, packs), strict=True):
             if original != retry:

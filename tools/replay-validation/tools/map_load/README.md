@@ -63,10 +63,15 @@ snapshot with current IDs, paths, exclusions and replay links. Look for
 `reused` and `loaderSha256` in the results and `duplicateOf` in the inventory.
 `attempts` counts the original checks, including for reused results.
 
-New maps run in groups of 64. Verified successes commit before failure
-retries. Only identical map, prepare or open failures reproduced in a
-fresh process are cached. Read errors, inconsistent retries, changed
-inputs and interrupted processes invalidate the run. Rerun to retry
+New maps run in groups of 64. The watcher and batch scanner keep complete
+results if the loader crashes. They check unfinished maps individually
+until one reproduces the same signal in a fresh process, record that map
+with `stage=abort` and the signal name in `error`, then resume batching.
+The watcher log and incremental cache reuse confirmed crashes on restart.
+
+The incremental cache also keeps verified successes and reproducible map,
+prepare and open failures. Pack startup failures, interruptions, read errors,
+inconsistent retries and changed inputs invalidate the run. Rerun to retry
 uncommitted work. Omit `--incremental` for an independent full check.
 
 To initialize from a trusted, completed full batch, import its successes

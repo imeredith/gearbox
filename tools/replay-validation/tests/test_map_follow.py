@@ -15,6 +15,7 @@ class MapFollowTests(unittest.TestCase):
         self.log = self.root / "results"
         self.track = self.root / "1.Map.Gbx"
         self.track.write_bytes(b'GBX<ident uid="a"/>')
+        self.real_load = report.load
         self.load = self.enterContext(patch.object(report, "load"))
         self.load.side_effect = lambda rows, *_: list(report.results(
             rows, [f'{r["mapUid"]}\tok\t' for r in rows]
@@ -54,6 +55,36 @@ class MapFollowTests(unittest.TestCase):
         self.track.write_bytes(b'GBX<ident uid="new"/>')
         self.assertEqual(self.run_check(covered=covered)[0]["parsedUid"], "new")
         self.load.assert_called_once()
+
+    def test_abort_is_logged_and_restart_checks_new_downloads(self):
+        self.load.side_effect = self.real_load
+        self.probe.write_text(r"""#!/bin/sh
+ulimit -c 0
+while read -r path; do
+    echo "$path" >> "$1/calls"
+    case "$path" in
+        */2.Map.Gbx) printf 'partial'; kill -ABRT $$ ;;
+        *) printf 'a\tok\t\n' ;;
+    esac
+done
+""")
+        self.probe.chmod(0o755)
+        for i in (2, 3):
+            (self.root / f"{i}.Map.Gbx").write_bytes(self.track.read_bytes() + bytes([i]))
+        with patch("builtins.print") as alert:
+            rows = self.run_check()
+        alert.assert_called_once_with(2, "abort", "SIGABRT", flush=True)
+        self.assertEqual({r["mapId"]: (r["stage"], r["attempts"]) for r in rows},
+                         {1: ("ok", 1), 2: ("abort", 2), 3: ("ok", 1)})
+        calls = self.root / "calls"
+        before = calls.read_text().splitlines()
+        self.assertEqual(before.count(str(self.root / "2.Map.Gbx")), 2)
+        new = self.root / "4.Map.Gbx"
+        new.write_bytes(self.track.read_bytes() + b"new")
+        again = self.run_check()
+        self.assertEqual(again[:-1], rows)
+        self.assertEqual((again[-1]["mapId"], again[-1]["stage"]), (4, "ok"))
+        self.assertEqual(calls.read_text().splitlines(), before + [str(new)])
 
     def test_exclusions_and_uid_conflicts_are_separate_from_failures(self):
         (self.root / "2.Map.Gbx").write_bytes(b'GBX<ident uid="crash"/>')

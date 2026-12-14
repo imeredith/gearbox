@@ -126,6 +126,84 @@ class MapLoadTest(unittest.TestCase):
             report.main()
         return [json.loads(line) for line in stdout.getvalue().splitlines()]
 
+    def write_probe(self, body):
+        probe = self.files / "probe"
+        probe.write_text("#!/bin/sh\nulimit -c 0\n" + body)
+        probe.chmod(0o755)
+        return probe
+
+    def test_incremental_caches_confirmed_abort_and_continues(self):
+        for mid in (2, 3):
+            (self.files / f"{mid}.Map.Gbx").write_bytes(self.data + bytes([mid]))
+        calls = self.files / "calls"
+        self.write_probe(r"""
+while read -r path; do
+    echo "$path" >> "$(dirname "$0")/calls"
+    case "$path" in
+        */2.Map.Gbx) kill -ABRT $$ ;;
+        *) printf 'A\tok\t\n' ;;
+    esac
+done
+""")
+        rows = self.run_incremental()
+        self.assertEqual([r["stage"] for r in rows], ["ok", "abort", "ok"])
+        self.assertEqual((rows[1]["error"], rows[1]["attempts"]), ("SIGABRT", 2))
+        self.assertIsNone(rows[1]["parsedUid"])
+        before = calls.read_text().splitlines()
+        self.assertEqual(before.count(str(self.track)), 1)
+        self.assertEqual(before.count(str(self.files / "2.Map.Gbx")), 2)
+        new = self.files / "4.Map.Gbx"
+        new.write_bytes(self.data + b"new")
+        again = self.run_incremental()
+        self.assertEqual(again[:3], [dict(row, reused=True) for row in rows])
+        self.assertEqual(again[3]["stage"], "ok")
+        self.assertEqual(calls.read_text().splitlines(), before + [str(new)])
+
+    def test_full_report_recovers_buffered_results_and_multiple_aborts(self):
+        for mid in (2, 3, 4, 5):
+            (self.files / f"{mid}.Map.Gbx").write_bytes(self.data + bytes([mid]))
+        probe = self.write_probe(r"""
+count=0
+while read -r path; do
+    case "$path" in
+        */2.Map.Gbx|*/4.Map.Gbx) kill -ABRT $$ ;;
+        *) count=$((count + 1)) ;;
+    esac
+done
+while [ "$count" -gt 0 ]; do
+    printf 'A\tok\t\n'
+    count=$((count - 1))
+done
+""")
+        maps = list(snapshot.inventory(self.files, []))
+        loaded = report.load(maps, probe, self.files)
+        rows = list(report.report(loaded, probe, self.files, []))
+        self.assertEqual([r["mapId"] for r in rows], [1, 2, 3, 4, 5])
+        self.assertEqual([r["stage"] for r in rows], ["ok", "abort", "ok", "abort", "ok"])
+
+    def test_loader_startup_errors_and_interruptions_are_fatal(self):
+        for body in ("exit 1", "kill -ABRT $$", "read -r path && kill -TERM $$",
+                     r"read -r path; printf 'A\tok\t\n'; kill -ABRT $$"):
+            with self.subTest(body=body):
+                self.write_probe(body)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.run_incremental()
+        db = sqlite3.connect(self.files / "cache.db")
+        self.addCleanup(db.close)
+        self.assertEqual(db.execute("SELECT count(*) FROM checked").fetchone(), (0,))
+
+    def test_unconfirmed_abort_never_seeds_cache(self):
+        self.write_probe(r"""
+while read -r path; do
+    if mkdir "$(dirname "$0")/once" 2>/dev/null; then kill -ABRT $$; fi
+    printf 'A\tok\t\n'
+done
+""")
+        with self.assertRaisesRegex(RuntimeError, "Inconsistent"):
+            self.run_incremental()
+        row, = self.run_incremental()
+        self.assertEqual((row["stage"], row["reused"]), ("ok", False))
+
     @patch.object(report, "load")
     def test_incremental_rebinds_ids_and_rechecks_content_and_loader(self, load):
         probe = self.files / "probe"
