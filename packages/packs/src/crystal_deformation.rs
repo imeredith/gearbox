@@ -397,7 +397,8 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
     let arc = arc_length(&frames);
     ensure!(arc.is_finite() && arc > 0., "invalid crystal deformation arc length {arc}");
     // A guide shorter than half a tile compresses the source into one copy.
-    let copies = if width == 0.0 { 1 } else { ((arc / width).round() as usize).max(1) };
+    let repeats = if width == 0.0 { 1 } else { (arc / width).round() as usize };
+    let copies = repeats.max(1);
     ensure!(copies <= u32::MAX as usize / ids.len(), "crystal deformation vertex count exceeds u32 indices");
     let mut lo = [f32::MAX; 3];
     let mut hi = [-f32::MAX; 3];
@@ -408,7 +409,19 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
         }
     }
     let export_center: [f32; 3] = std::array::from_fn(|i| (hi[i] - lo[i]) * 0.5 + lo[i]);
-    if modifier.mode == ReadMode::Collision {
+    if modifier.mode == ReadMode::Collision && repeats == 0 {
+        // Without a repeat the original faces supply the vertices in traversal
+        // order. The first vertex on each nearly coincident plane sets its frame.
+        ids.clear();
+        for &(part, face) in &source_faces {
+            let index = selected[part].0;
+            for &v in &geometry[index].faces[face].0 {
+                if seen.remove(&(index, v)) {
+                    ids.push((index, v));
+                }
+            }
+        }
+    } else if modifier.mode == ReadMode::Collision {
         ids.sort_unstable_by(|a, b| b.cmp(a));
     } else {
         ids.sort_unstable();
@@ -1059,6 +1072,31 @@ mod tests {
                 face.iter().map(|&v| g.positions[v as usize][2]).collect::<Vec<_>>(),
                 [0., 0., 0.49, 0.49]
             );
+        }
+    }
+
+    #[test]
+    fn short_collision_guide_uses_first_corner_on_tied_planes() {
+        for (face, expected) in [(vec![2, 4, 5, 3], 0.49 - 4e-6), (vec![3, 2, 4, 5], 0.49)] {
+            let mut g = strip(0.);
+            g.positions[2][2] -= 8e-6;
+            g.positions.extend([[0., 0.4, 2.], [0., 0., 2.]]);
+            g.faces.push((face, 7));
+            g.face_groups.push(0);
+            g.face_uvs.push(g.face_uvs[0].clone());
+            g.normals.push(g.normals[0]);
+            g.ages.push((0, 1));
+            let modifier = Deformation {
+                mode: ReadMode::Collision,
+                center: [0., 0.2, 1.],
+                half: [0., 0.2, 1.],
+                ..straight(0., 0.98)
+            };
+            apply(std::slice::from_mut(&mut g), &[(0, 0)], &modifier).unwrap();
+            let middle: Vec<_> =
+                g.positions.iter().map(|p| p[2]).filter(|z| (z - 0.49).abs() < 0.1).collect();
+            assert_eq!(middle.len(), 2);
+            assert!(middle.iter().all(|z| (z - expected).abs() < 1e-6), "{middle:?}");
         }
     }
 
