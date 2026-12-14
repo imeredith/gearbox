@@ -39,6 +39,24 @@ python3 -m tmtasengine.pr_summary "$ref" .cache/before.jsonl .cache/after.jsonl 
 
 The summary lists every replay ID. Exit 0 requires at least one qualifying gain and no regressions across the downloaded valid replays. Exit 1 means the comparison ran but missed the threshold or lost a previous result. Exit 2 signals an invalid comparison. Use `--minimum 0` to inspect partial evidence. Verify that the source recordings are untouched and that the base failure is reproducible. A gain needs an accepted server finish at the recorded time, matching map and driver, and exact finish milliseconds, checkpoint count and respawn count after the change. Shared non-finishes and edited probes never qualify. Inspect saved splits and the trajectory separately. A finish match can conceal a different route.
 
+### Load the packs once for a large comparison
+
+`qualify` starts the adapter once per replay, and each start loads the packs and block catalog again. For the same comparison with one load, use `tmtasengine.batch` with the same inputs. It writes the same format for `pr_summary`.
+
+```bash
+python3 -m tmtasengine.batch --reference "$ref" --replays "$files" \
+  --gearbox "$after" --output .cache/after.jsonl
+```
+
+`tools/batch/fork.rs` opens the packs, then forks for each replay. A replay changes only its own copy of memory, so map UIDs, ghost settings and earlier runs can't reach the next one. An abort, panic or stack overflow ends only that replay and is reported as `qualify` would. The per-replay code is generated from `tools/sim/src/main.rs`, and the build stops if that file no longer matches.
+
+- `--verify` also runs the single-file adapter built from the same checkout on every replay. It stops if an exit code, output or error text differs. Use it on a small reference first when the checkout's pack loading or the adapter has changed. It is slower than `qualify`.
+- `--batch PATH` uses a prebuilt `tmtas-batch`. Both adapters are kept in `.cache/batch/`, so the Cargo target can be deleted. Use a separate Cargo target for each checkout. The default creates one per path.
+- It runs one replay at a time. In a 25-replay trial with a warm catalog cache, the batch adapter took about 17 seconds and peaked at 950 MiB. The single-file adapter took about 37 seconds and peaked at 830 MiB. `qualify --jobs N` can still finish sooner if several workers are allowed.
+- `simSha256` names the batch executable, so it differs from a `qualify` log of the same checkout. Use either tool for either side of a comparison.
+
+A replay over 120 seconds or a lost adapter process stops the command and leaves the previous output in place. The regular tests use a stand-in adapter. `TM_TEST_BUILD=1 python3 -m unittest tests.test_batch` also compiles the fork loop against stub packages. It needs cached Cargo dependencies but no game files.
+
 ## Collect or resume an archive
 
 Only the acquisition commands contact TMX. The full archive includes all map types, also those with no recordings. The first launch shuffles an ID range ending at the newest ID it observes. Resume with the same directory and settings. Keep the SQLite database, files and request clock together. The worker chooses up to five available replay files per map, waits at least two seconds between requests including retries and stops below the free-space reserve. It can require substantial storage. Check status first to avoid starting a duplicate worker.
