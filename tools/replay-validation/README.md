@@ -214,6 +214,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Does a map prepare and open, even without replays? | [Incremental map loader](tools/map_load/) |
 | Does a map place custom items that it doesn't contain, even if it loads? | [Missing item scan](tools/map_load/#find-missing-custom-items) |
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
+| Which collision modifiers reference unused groups? | [Crystal group scan](tools/crystal_groups/) |
 | Do deformed crystal items have the server's collision meshes? | [Crystal mesh comparison](tools/crystal_mesh/) |
 | Which random distances does the server give a crystal's vertices? | [Crystal chaos trace](tools/crystal_chaos/) |
 | Which ghost and input stream does the server drive when a replay has several? | [Driver selection](tools/driver/) |

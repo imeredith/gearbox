@@ -1,0 +1,174 @@
+diff --git i/packages/packs/src/crystal.rs w/packages/packs/src/crystal.rs
+index ea426e8..d1e82b9 100644
+--- i/packages/packs/src/crystal.rs
++++ w/packages/packs/src/crystal.rs
+@@ -3,6 +3,72 @@ use crate::surface::{MeshTri, Surf, SurfNode, Surface};
+ use anyhow::{Context, Result, bail, ensure};
+ use gearbox_gbx::reader::Reader;
+
++// Diagnostic only: records what the parser and the deformation saw. Changes no result.
++pub mod record {
++    use serde_json::Value;
++    use std::cell::RefCell;
++    thread_local! {
++        static EVENTS: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
++        static GROUPS: RefCell<Vec<[u32; 3]>> = const { RefCell::new(Vec::new()) };
++        static VERSION: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++    }
++    pub fn start() {
++        EVENTS.with(|e| *e.borrow_mut() = Some(Vec::new()));
++    }
++    pub fn take() -> Vec<Value> {
++        EVENTS.with(|e| e.borrow_mut().take()).unwrap_or_default()
++    }
++    pub(crate) fn push(event: impl FnOnce() -> Value) {
++        EVENTS.with(|e| {
++            if let Some(events) = e.borrow_mut().as_mut() {
++                events.push(event());
++            }
++        });
++    }
++    pub(crate) fn groups(g: Option<[u32; 3]>) {
++        GROUPS.with(|v| g.map_or_else(|| v.borrow_mut().clear(), |g| v.borrow_mut().push(g)));
++    }
++    pub(crate) fn set_version(v: u32) {
++        VERSION.set(v);
++    }
++    pub(crate) fn version() -> u32 {
++        VERSION.get()
++    }
++    pub(crate) fn last_groups() -> Vec<[u32; 3]> {
++        GROUPS.with(|v| v.borrow().clone())
++    }
++}
++
++/// Parse a crystal without applying its modifiers, recording every layer.
++pub fn record_layers(ctx: &Ctx<'_>, start: usize) -> Result<()> {
++    let mut ids = LayerIds::collector(ctx, start)?;
++    record::start();
++    read_layers(ctx, start, &mut |_| Ok([0, 0]), &mut ids, ReadMode::CollectIds).map(|_| ())
++}
++
++/// Build a crystal as for collision, recording its state before each modifier.
++pub fn record_collision(ctx: &Ctx<'_>, start: usize) -> Result<Crystal> {
++    let mut ids = LayerIds::collector(ctx, start)?;
++    record::start();
++    read_layers(ctx, start, &mut |_| Ok([0, 0]), &mut ids, ReadMode::Collision)
++}
++
++fn faces_by_group(list: &[Geometry]) -> Vec<Vec<u32>> {
++    list.iter()
++        .map(|g| {
++            let mut count = vec![0; g.group_parents.len()];
++            g.face_groups.iter().for_each(|&f| count[f] += 1);
++            count
++        })
++        .collect()
++}
++
++fn record_geometry(kind: u32, enabled: bool, id: &Option<String>, g: &Geometry, group_ids: &[u32], visible: bool, collidable: bool) {
++    record::push(|| serde_json::json!({"event": "geometry", "version": record::version(), "kind": kind, "enabled": enabled, "id": id,
++        "groups": record::last_groups(), "faces": faces_by_group(std::slice::from_ref(g))[0],
++        "vertices": g.positions.len(), "groupIds": group_ids, "visible": visible, "collidable": collidable}));
++}
++
+ #[derive(Clone, Debug)]
+ pub struct Geometry {
+     pub positions: Vec<[f32; 3]>,
+@@ -94,6 +160,7 @@ fn optimized_array(r: &mut Reader, count: usize, bound: usize) -> Result<Vec<u32
+ fn geometry(r: &mut Reader) -> Result<Geometry> {
+     let v = r.u32()?;
+     ensure!((25..=37).contains(&v), "crystal geometry version {v}");
++    record::set_version(v);
+     r.u32()?;
+     let n = r.len()?;
+     r.skip(n * 8)?;
+@@ -105,16 +172,12 @@ fn geometry(r: &mut Reader) -> Result<Geometry> {
+     }
+     let groups = r.len()?;
+     let mut group_parents = Vec::with_capacity(groups);
++    record::groups(None);
+     for _ in 0..groups {
+-        if v >= 31 {
+-            r.u32()?;
+-        }
+-        if v >= 36 {
+-            r.u8()?;
+-        } else {
+-            r.u32()?;
+-        }
++        let first = if v >= 31 { r.u32()? } else { 0 };
++        let used = if v >= 36 { r.u8()? as u32 } else { r.u32()? };
+         group_parents.push(r.u32()?);
++        record::groups(Some([first, used, *group_parents.last().unwrap()]));
+         r.string()?;
+         r.u32()?;
+         let n = r.len()?;
+@@ -405,7 +468,16 @@ fn read_layers(
+                     r.bool32()?;
+                     let layer_id = ids.read(&mut r)?;
+                     r.string()?;
+-                    let enabled = (if v >= 1 { r.bool32()? } else { true }) && mode != ReadMode::CollectIds;
++                    let on = if v >= 1 { r.bool32()? } else { true };
++                    let enabled = on && mode != ReadMode::CollectIds;
++                    if matches!(kind, 1..=5 | 8 | 9 | 12) {
++                        let refs = modifier_refs(&mut Reader::new(&ctx.buf[r.pos()..]), &mut LayerIds { names: ids.names.clone(), complete: true });
++                        let refs = refs?;
++                        record::push(|| serde_json::json!({"event": "modifier", "kind": kind, "enabled": on, "refs": refs,
++                            "collision": faces_by_group(&out.geometry), "trigger": faces_by_group(&out.triggers)}));
++                    } else if kind == 13 && on {
++                        record::push(|| serde_json::json!({"event": "voxels"}));
++                    }
+                     // These add, remove or rebuild vertices and edges.
+                     if enabled && matches!(kind, 1 | 5 | 8 | 9 | 13) {
+                         slots.iter_mut().for_each(|s| s.unknown = true);
+@@ -441,6 +513,7 @@ fn read_layers(
+                             let group_ids = (0..r.len()?).map(|_| r.u32()).collect::<Result<Vec<_>>>()?;
+                             let (visible, collidable) =
+                                 if gv >= 1 { (r.bool32()?, r.bool32()?) } else { (true, true) };
++                            record_geometry(0, on, &layer_id, &g, &group_ids, visible, collidable);
+                             if enabled && visible {
+                                 visual_layers.push((
+                                     layer_id.clone(),
+@@ -463,6 +536,7 @@ fn read_layers(
+                             } else {
+                                 Vec::new()
+                             };
++                            record_geometry(14, on, &layer_id, &g, &group_ids, false, false);
+                             if enabled {
+                                 layers.push((layer_id, group_ids, true, out.triggers.len()));
+                                 push_geometry(&mut out.triggers, g);
+@@ -619,6 +693,7 @@ fn read_layers(
+             0x09003000 => {
+                 r.u32()?;
+                 let g = geometry(&mut r)?;
++                record_geometry(u32::MAX, true, &None, &g, &[], true, true);
+                 push_geometry(&mut out.visual_geometry, g.clone());
+                 push_geometry(&mut out.geometry, g);
+             }
+diff --git i/packages/packs/src/crystal_deformation.rs w/packages/packs/src/crystal_deformation.rs
+index fde90ae..e6808ff 100644
+--- i/packages/packs/src/crystal_deformation.rs
++++ w/packages/packs/src/crystal_deformation.rs
+@@ -420,4 +420,8 @@ fn apply(
+     // A guide shorter than half a tile moves the source instead of replacing it with copies.
+     let repeats = if width == 0.0 { 1 } else { (arc / width).round() as usize };
+     let copies = repeats.max(1);
++    if modifier.mode == ReadMode::Collision {
++        crate::crystal::record::push(|| serde_json::json!({"event": "deform", "refs": selected.len(),
++            "faces": source_faces.len(), "vertices": ids.len(), "repeats": repeats, "guides": modifier.guides.len()}));
++    }
+     ensure!(copies <= u32::MAX as usize / ids.len(), "crystal deformation vertex count exceeds u32 indices");
+diff --git i/packages/packs/src/lib.rs w/packages/packs/src/lib.rs
+index 682ba28..c7408dd 100644
+--- i/packages/packs/src/lib.rs
++++ w/packages/packs/src/lib.rs
+@@ -26,7 +26,7 @@ pub mod zones;
+
+ pub mod crystal;
+ pub mod crystal_mesh;
+-mod custom_block;
++pub mod custom_block;
+ pub mod solid;
+
+ pub mod block_triggers;
