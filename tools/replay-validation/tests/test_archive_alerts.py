@@ -36,6 +36,19 @@ class ArchiveAlerts(unittest.TestCase):
             self.assertEqual(list(alerts.findings({"stage": stage, "error": "x"})),
                              [{"kind": stage, "error": "x"}])
 
+    def test_changed_time_control_can_expose_a_missed_finish(self):
+        # 135897 on 56633 passes validation at 47490 ms, faster than the
+        # saved 47571 ms. A build that stops after CP6 still needs attention.
+        control = dict(disposition="server_time_mismatch", baselineVerdict="mismatch")
+        for verdict in ("no_gearbox_finish", "mismatch", "error"):
+            self.assertEqual(self.kinds(**control, candidateVerdict=verdict),
+                             ["server_time_mismatch"])
+        self.assertEqual(self.kinds(**control, candidateVerdict="exact"), [])
+        self.assertEqual(self.kinds(**control, candidateVerdict="error", regression=True),
+                         ["regression"])
+        for state in ("dnf", "rejected"):
+            self.assertEqual(self.kinds(disposition=state, candidateVerdict="mismatch"), [])
+
     def test_follow_only_complete_lines(self):
         row = json.dumps({"mapId": 9, "stage": "prepare", "error": "a" * 5000}).encode()
         for history in (b"", row + b"\n"):

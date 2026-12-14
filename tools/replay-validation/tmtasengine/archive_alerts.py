@@ -21,6 +21,10 @@ def findings(row):
         yield {"kind": "regression"}
     elif row["qualifies"]:
         yield {"kind": "gain"}
+    elif row["disposition"] == "server_time_mismatch" and row.get("candidateVerdict") != "exact":
+        # The server accepted a different finish time. Keep this diagnostic
+        # separate from gains at the recorded time.
+        yield {"kind": "server_time_mismatch"}
     elif row["retry"] or row["disposition"] in (
         "mismatch", "incomplete", "adapter_error", "server_error", "replay_error", "identity",
     ):
