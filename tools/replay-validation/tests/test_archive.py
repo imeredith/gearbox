@@ -126,6 +126,12 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPError):
             await self.run_archive(upper=1, seed=12)
         self.assertEqual(archive.status(self.root)["processed"], 0)
+        with closing(sqlite3.connect(self.root / "archive.sqlite3")) as reader:
+            pending, = reader.execute("SELECT map_id, uid, replay_id FROM pending_replays")
+            self.assertEqual(pending[:2], (1, "map"))
+            self.assertEqual(
+                (self.root / "files" / f"{pending[2]}.Replay.Gbx").read_bytes(), b"GBXreplay"
+            )
         last = self.download.call_args
         before = self.now
         self.download.reset_mock()
@@ -134,6 +140,8 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.now - before, 60)
         self.assertEqual(self.download.call_args_list, [last])
         self.assertEqual(archive.status(self.root)["replays"], 2)
+        with closing(sqlite3.connect(self.root / "archive.sqlite3")) as reader:
+            self.assertFalse(reader.execute("SELECT * FROM pending_replays").fetchall())
         with self.assertRaises(ValueError):
             await self.run_archive(upper=2)
         with self.assertRaises(ValueError):

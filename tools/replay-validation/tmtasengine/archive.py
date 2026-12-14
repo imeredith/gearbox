@@ -131,7 +131,7 @@ async def fetch(download, identifier):
         raise
 
 
-async def collect(client, seed, row):
+async def collect(client, seed, row, db):
     mid = row["MapId"]
     if not await fetch(client.map, mid):
         return None
@@ -149,6 +149,13 @@ async def collect(client, seed, row):
     for rid in draw:
         if await fetch(client.replay, rid):
             saved.append(rid)
+            # All listings and this file are complete. Let offline checks
+            # start even if a later download interrupts this map.
+            with db:
+                db.execute(
+                    "INSERT OR IGNORE INTO pending_replays VALUES (?, ?, ?)",
+                    (mid, row["MapUid"], rid),
+                )
             if len(saved) == 5:
                 break
         else:
@@ -165,6 +172,9 @@ async def initialize(db, client, seed, upper):
             map_id INTEGER PRIMARY KEY, uid TEXT, type INTEGER,
             downloaded INTEGER, replay_count INTEGER,
             replay_ids TEXT, unavailable_ids TEXT
+        );
+        CREATE TABLE IF NOT EXISTS pending_replays (
+            map_id INTEGER, uid TEXT, replay_id INTEGER, PRIMARY KEY (map_id, replay_id)
         );
     """)
     current = db.execute("SELECT * FROM progress").fetchone()
@@ -210,7 +220,7 @@ async def archive(root, *, seed=None, upper=None, reserve_gib=120, rate_limit_di
                     continue
                 row = rows.get(mid)
                 if row:
-                    result = await collect(client, seed, row)
+                    result = await collect(client, seed, row, db)
                     saved, missing = result or ([], [])
                 with db:
                     if row:
@@ -221,6 +231,7 @@ async def archive(root, *, seed=None, upper=None, reserve_gib=120, rate_limit_di
                                 len(saved), json.dumps(saved), json.dumps(missing),
                             ),
                         )
+                    db.execute("DELETE FROM pending_replays WHERE map_id = ?", (mid,))
                     db.execute("UPDATE progress SET processed = ?", (index,))
             print(json.dumps({"processed": start + len(batch), "upper": upper}), flush=True)
 

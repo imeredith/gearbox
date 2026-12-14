@@ -1,4 +1,4 @@
-"""Check completed archive replays offline with two Gearbox builds and the dedicated server."""
+"""Check downloaded replays offline with two Gearbox builds and the dedicated server."""
 
 import argparse
 import fcntl
@@ -313,6 +313,18 @@ def arrival_time(files, entry):
         return 0  # check() records the missing input for retry.
 
 
+def downloads(db):
+    # Older archives only publish a map when the last replay is saved.
+    # One query takes a consistent snapshot as pending rows become final.
+    query = """
+        SELECT map_id, uid, replay_ids FROM maps
+        WHERE downloaded = 1 AND replay_count > 0
+    """
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pending_replays'").fetchone():
+        query += " UNION ALL SELECT map_id, uid, '[' || replay_id || ']' FROM pending_replays"
+    return db.execute(query).fetchall()
+
+
 def follow(args, hashes, adapters):
     db_path = (args.data_dir / "archive.sqlite3").resolve()
     target = args.results.resolve()
@@ -347,11 +359,7 @@ def follow(args, hashes, adapters):
                 if version != current:
                     queue = backlog if version is None else arrivals
                     version = current
-                    maps = db.execute("""
-                        SELECT map_id, uid, replay_ids FROM maps
-                        WHERE downloaded = 1 AND replay_count > 0
-                    """).fetchall()
-                    for mid, uid, ids in maps:
+                    for mid, uid, ids in downloads(db):
                         for rid in json.loads(ids):
                             if type(rid) is not int or rid <= 0:
                                 raise ValueError("Invalid archive replay ID")

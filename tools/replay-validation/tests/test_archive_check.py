@@ -391,6 +391,24 @@ class ArchiveCheckTests(unittest.TestCase):
         with self.assertRaises(argparse.ArgumentTypeError):
             worker.utc_timestamp("2026-12-15T07:15:00")
 
+    def test_interrupted_map_publishes_files_once_even_when_it_finishes(self):
+        self.add(7, 71)
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM maps")
+            db.execute("CREATE TABLE pending_replays (map_id, uid, replay_id)")
+            db.execute("INSERT INTO pending_replays VALUES (7, 'abc', 71)")
+        self.assertEqual(worker.run(self.args), 1)
+        self.assertEqual(self.rows()[0]["disposition"], "exact")
+        self.listing("7", 71, more=True)
+        self.listing("7&after=71", 72)
+        (self.files / "72.Replay.Gbx").write_bytes(b"GBX72")
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("DELETE FROM pending_replays")
+            db.execute("INSERT INTO maps VALUES (7, 'abc', 1, 2, '[71,72]')")
+        self.assertEqual(worker.run(self.args), 1)
+        self.assertEqual([r["replayId"] for r in self.rows()], [71, 72])
+        self.assertEqual(self.server.call_count, 2)
+
     def test_newly_downloaded_replays_precede_the_rest_of_the_backlog(self):
         self.add(7, 71)
         self.add(8, 81)
