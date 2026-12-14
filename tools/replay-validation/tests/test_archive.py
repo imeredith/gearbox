@@ -164,6 +164,37 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive.status(self.root)["replays"], 5)
         self.assertEqual(len(list((self.root / "files").glob("*.Replay.Gbx"))), 5)
 
+    async def test_deferred_map_keeps_complete_files_and_retries_after_restart(self):
+        self.download.side_effect = [
+            listing(item(1), dict(item(2), ReplayCount=0)), b"GBXmap",
+            listing(replay(1), replay(2)), b"GBXone",
+            *(error("file", 500) for _ in range(3)), b"GBXother",
+        ]
+        with self.assertRaisesRegex(RuntimeError, "Deferred maps"):
+            await self.run_archive(upper=2, seed=12)
+        state = archive.status(self.root)
+        self.assertEqual((state["state"], state["maps"], state["deferred"]), ("incomplete", 1, 1))
+        self.assertEqual(self.download.call_args.args[0], "mapgbx/2")
+        self.download.reset_mock()
+        with self.assertRaisesRegex(RuntimeError, "Deferred maps"):
+            await self.run_archive()
+        self.download.assert_not_called()
+        self.now += 1801
+        self.download.side_effect = [b"GBXtwo"]
+        await self.run_archive()
+        self.assertEqual(self.download.call_count, 1)
+        state = archive.status(self.root)
+        self.assertEqual((state["state"], state["deferred"], state["replays"]), ("complete", 0, 2))
+
+    async def test_second_map_with_server_errors_stops_the_run(self):
+        self.download.side_effect = [
+            listing(item(1), item(2), item(3)), *(error("map", 500) for _ in range(6))
+        ]
+        with self.assertRaises(HTTPError):
+            await self.run_archive(upper=3, seed=12)
+        state = archive.status(self.root)
+        self.assertEqual((state["processed"], state["deferred"]), (1, 1))
+
     async def test_resume_partial_map_and_retry_after_across_restart(self):
         self.download.side_effect = [
             listing(item(1)), b"GBXmap", listing(replay(8), replay(9)), b"GBXreplay",

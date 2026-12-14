@@ -198,6 +198,9 @@ async def initialize(db, client, seed, upper):
         CREATE TABLE IF NOT EXISTS pending_replays (
             map_id INTEGER, uid TEXT, replay_id INTEGER, PRIMARY KEY (map_id, replay_id)
         );
+        CREATE TABLE IF NOT EXISTS deferred_maps (
+            map_id INTEGER PRIMARY KEY, listing TEXT, retry_at REAL
+        );
     """)
     current = db.execute("SELECT * FROM progress").fetchone()
     if current:
@@ -218,17 +221,48 @@ async def initialize(db, client, seed, upper):
     return seed, upper, 0
 
 
+def finish_map(db, row, result):
+    saved, missing = result or ([], [])
+    mid = row["MapId"]
+    db.execute(
+        "INSERT INTO maps VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (mid, row["MapUid"], row["Type"], int(result is not None),
+         len(saved), json.dumps(saved), json.dumps(missing)),
+    )
+    db.execute("DELETE FROM pending_replays WHERE map_id = ?", (mid,))
+    db.execute("DELETE FROM deferred_maps WHERE map_id = ?", (mid,))
+
+
+async def retry_deferred(db, client, seed):
+    for mid, listing_json in db.execute(
+        "SELECT map_id, listing FROM deferred_maps WHERE retry_at <= ? ORDER BY retry_at",
+        (time.time(),),
+    ).fetchall():
+        row = json.loads(listing_json)
+        try:
+            result = await collect(client, seed, row, db)
+        except HTTPError as exc:
+            if exc.code != 500 or exc.headers.get("Retry-After"):
+                raise
+            with db:
+                db.execute("UPDATE deferred_maps SET retry_at = ? WHERE map_id = ?",
+                           (time.time() + 1800, mid))
+            return
+        with db:
+            finish_map(db, row, result)
+
+
 async def archive(root, *, seed=None, upper=None, reserve_gib=120, rate_limit_dir=None):
     if reserve_gib < 0:
         raise ValueError("Reserve must be nonnegative")
     with writer(root), closing(sqlite3.connect(root / "archive.sqlite3")) as db:
         client = ArchiveExchange(root, reserve_gib, rate_limit_dir=rate_limit_dir)
         seed, upper, done = await initialize(db, client, seed, upper)
-        if done == upper:
-            return
+        consecutive_failure = False
         ids = list(range(1, upper + 1))
         random.Random(seed).shuffle(ids)
-        for start in range(done // 100 * 100, upper, 100):
+        for start in range(done // 100 * 100 if done < upper else upper, upper, 100):
+            await retry_deferred(db, client, seed)
             batch = ids[start : start + 100]
             endpoint = "api/maps?fields=MapId,MapUid,Type,ReplayCount&count=100&id="
             rows = {}
@@ -242,20 +276,29 @@ async def archive(root, *, seed=None, upper=None, reserve_gib=120, rate_limit_di
                     continue
                 row = rows.get(mid)
                 if row:
-                    result = await collect(client, seed, row, db)
-                    saved, missing = result or ([], [])
+                    try:
+                        result = await collect(client, seed, row, db)
+                    except HTTPError as exc:
+                        if (exc.code != 500 or exc.headers.get("Retry-After")
+                                or consecutive_failure or index == upper):
+                            raise
+                        # Keep the listing and cursor together, including across restarts.
+                        with db:
+                            db.execute("INSERT INTO deferred_maps VALUES (?, ?, ?)",
+                                       (mid, json.dumps(row), time.time() + 1800))
+                            db.execute("UPDATE progress SET processed = ?", (index,))
+                        print(json.dumps({"map": mid, "http": 500, "action": "deferred"}), flush=True)
+                        consecutive_failure = True
+                        continue
+                    consecutive_failure = False
                 with db:
                     if row:
-                        db.execute(
-                            "INSERT INTO maps VALUES (?, ?, ?, ?, ?, ?, ?)",
-                            (
-                                mid, row["MapUid"], row["Type"], int(result is not None),
-                                len(saved), json.dumps(saved), json.dumps(missing),
-                            ),
-                        )
-                    db.execute("DELETE FROM pending_replays WHERE map_id = ?", (mid,))
+                        finish_map(db, row, result)
                     db.execute("UPDATE progress SET processed = ?", (index,))
             print(json.dumps({"processed": start + len(batch), "upper": upper}), flush=True)
+        await retry_deferred(db, client, seed)
+        if db.execute("SELECT 1 FROM deferred_maps LIMIT 1").fetchone():
+            raise RuntimeError("Deferred maps still pending. Resume after the retry delay.")
 
 
 def status(root):
@@ -265,6 +308,9 @@ def status(root):
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         if not db.execute("SELECT 1 FROM sqlite_master WHERE name='progress'").fetchone():
             return {"state": "initializing"}
+        deferred = 0
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='deferred_maps'").fetchone():
+            deferred = db.execute("SELECT COUNT(*) FROM deferred_maps").fetchone()[0]
         row = db.execute("""
             SELECT seed, upper_id, processed,
                    (SELECT COUNT(*) FROM maps),
@@ -276,7 +322,8 @@ def status(root):
         return {"state": "initializing"}
     seed, upper, processed, listed, maps, replays = row
     return {
-        "state": "complete" if processed == upper else "incomplete",
+        "state": "complete" if processed == upper and not deferred else "incomplete",
+        "deferred": deferred,
         "seed": seed, "upper": upper, "processed": processed,
         "listed": listed, "maps": maps, "unavailable": listed - maps,
         "replays": replays, "freeGiB": round(shutil.disk_usage(root).free / 2**30, 2),
