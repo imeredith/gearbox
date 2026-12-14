@@ -473,7 +473,11 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
             while j < points.len() {
                 let d = difference(positions[points[i]], positions[points[j]]);
                 if (d[1] * d[1] + d[0] * d[0]) + d[2] * d[2] < EPS {
-                    remap[points[j]] = points[i];
+                    // Nested references can encounter a shared seam in reverse
+                    // order. Keep the first weld instead of swapping its endpoints.
+                    if remap[points[i]] != points[j] {
+                        remap[points[j]] = points[i];
+                    }
                     points.swap_remove(j);
                 } else {
                     j += 1;
@@ -900,6 +904,27 @@ mod tests {
                 assert!(seam.iter().all(|z| (z - expected).abs() < 2e-6), "{expected} {seam:?}");
             }
         }
+    }
+
+    #[test]
+    fn nested_collision_groups_do_not_reverse_an_existing_weld() {
+        let mut g = strip(0.);
+        g.positions.push([0., 0.000061, 0.]);
+        g.group_parents = vec![u32::MAX, 0, 0];
+        // The parent encounters vertex 0 first, the child sees 4 first,
+        // and the sibling only uses 4. The same seam must not swap 0 and 4.
+        for (first, group) in [(4, 1), (0, 1), (4, 2)] {
+            g.faces.push((vec![first, 1, 2, 3], 7));
+            g.face_groups.push(group);
+            g.face_uvs.push(g.face_uvs[0].clone());
+            g.normals.push(g.normals[0]);
+            g.ages.push((0, g.ages.len() as u32));
+        }
+        let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
+        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1), (0, 2)], &modifier).unwrap();
+        // Collision output numbers source vertices in descending order.
+        assert_eq!(g.face_groups, [0, 0, 0, 0, 1, 1, 2]);
+        assert_eq!(g.faces.iter().map(|f| f.0[0]).collect::<Vec<_>>(), [4; 7]);
     }
 
     #[test]
