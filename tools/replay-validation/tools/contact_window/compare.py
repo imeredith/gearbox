@@ -44,8 +44,9 @@ def compare(server, gearbox):
         if left.keys() != right.keys():
             return found
     if len(server) != len(gearbox):
-        last = server[min(len(server), len(gearbox))-1]
-        found.append((dict(k="end", t=last["t"]), "records", len(server), len(gearbox)))
+        # Name the time of the first record that has no partner.
+        extra = max(server, gearbox, key=len)[min(len(server), len(gearbox))]
+        found.append((dict(k="end", t=extra["t"]), "records", len(server), len(gearbox)))
     return found
 
 

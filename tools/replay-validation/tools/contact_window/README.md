@@ -50,6 +50,8 @@ Each solve logs the car, every contact with the other body's state and local cen
 python3 -m tools.contact_window.compare .cache/contact_window/216178-17440-17530/{server,a00b0b5}.jsonl
 ```
 
+If a probe fails, for example on a refused respawn, its result starts with `PROBE FAILED`. What it logged is still compared, but the capture may stop early. The remaining builds still run, and the script exits with a nonzero status at the end. A build that logged no contacts is compared as missing records.
+
 Equal values cover this window only. Contacts that respond without calling the solver aren't logged, and the script stops if the server solved none. Field meanings are inferred from instructions and Gearbox.
 
 ## Example: replay 216178

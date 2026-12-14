@@ -22,6 +22,8 @@ labels=() commits=() files=()
 for build; do
     if [[ $build == *.probe ]]; then
         commit="" file=$(realpath -e "$build") label=$(basename "$build" .probe)
+        # An adapter without the log would look like a run without contacts.
+        grep -aqF '{"k":"' "$file" || fail "$build isn't a contact window probe"
     else
         rev=${build%%+*} file=""
         commit=$(git -C "$gearbox" rev-parse --verify --end-of-options "$rev^{commit}")
@@ -63,6 +65,7 @@ grep -E '"(IsValid|Desc)"' "$out/server.log"
 
 sim=$out/sim
 git init -q "$sim"
+failed=()
 for i in "${!labels[@]}"; do
     label=${labels[i]} commit=${commits[i]} file=${files[i]}
     probe=$out/$label.probe
@@ -78,10 +81,21 @@ for i in "${!labels[@]}"; do
         nice cargo +1.99 build -q --offline --release --manifest-path "$out/adapter/Cargo.toml"
         cp "$CARGO_TARGET_DIR/release/tmtas-sim" "$probe"
     fi
-    OUT=$out/$label.jsonl nice "$probe" "$packs" "$replay" >"$out/$label.json"
+    # The probe creates its log at the first record, so start with an empty one.
+    : >"$out/$label.jsonl"
+    status=0
+    OUT=$out/$label.jsonl nice "$probe" "$packs" "$replay" >"$out/$label.json" || status=$?
     echo "$label $(cat "$out/$label.json")"
-    python3 -m tools.contact_window.compare "$out/server.jsonl" "$out/$label.jsonl" |
-        tee "$out/$label.txt" || (( $? == 1 ))
+    {
+        if (( status )); then
+            echo "PROBE FAILED with exit status $status. The capture may stop early, so missing records prove nothing."
+        fi
+        compared=0
+        python3 -m tools.contact_window.compare "$out/server.jsonl" "$out/$label.jsonl" 2>&1 || compared=$?
+        (( compared < 2 ))
+    } | tee "$out/$label.txt" || status=1
+    (( status == 0 )) || failed+=("$label")
 done
 (cd "$out" && sha256sum -- *.probe *.jsonl >SHA256SUMS)
 echo "Saved in $out"
+(( ${#failed[@]} == 0 )) || fail "Failed builds: ${failed[*]}"
