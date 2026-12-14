@@ -1,0 +1,12 @@
+/.cache/
+**/target/
+__pycache__/
+*.py[cod]
+*.Gbx
+*.gbx
+*.bin
+*.pak
+*.sqlite*
+*.log
+**/bin/
+**/obj/
