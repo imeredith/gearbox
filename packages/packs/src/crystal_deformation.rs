@@ -497,8 +497,127 @@ fn apply(geometry: &mut [Geometry], selected: &[(usize, usize)], modifier: &Defo
     discard_marked(&mut face_groups, &internal);
     discard_marked(&mut paired, &internal);
     check_cleanup(&positions, &faces, &face_groups, groups, &paired)?;
+    // A local vertex index can only be shared within one geometry.
+    if modifier.mode == ReadMode::Collision
+        && copies > 1
+        && selected.len() > 1
+        && selected.iter().all(|&(index, _)| index == selected[0].0)
+    {
+        stitch_strips(&positions, &remap, &mut faces, &mut face_uvs, &mut face_groups);
+    }
     replace_faces(geometry, selected, &ids, positions, faces, face_uvs, face_groups);
     Ok(())
+}
+
+// Two independently welded strips can retain opposite ends of a seam.
+// The mesh weld then sees two distinct points at the same corner. Handle
+// only the four-quad junction with matching outer edges. The collision
+// compiler rebuilds the incident faces last, which also changes tree order.
+fn stitch_strips(
+    positions: &[[f32; 3]],
+    remap: &[usize],
+    faces: &mut Vec<(Vec<u32>, i32)>,
+    uvs: &mut Vec<Vec<[f32; 2]>>,
+    parts: &mut Vec<usize>,
+) {
+    let key = |i: usize| positions[i].map(f32::to_bits);
+    let mut welds = std::collections::HashMap::new();
+    for (i, &j) in remap.iter().enumerate() {
+        if i != j && !crate::crystal_mesh::position_eq(positions[i], positions[j]) {
+            welds.entry((key(i), key(j))).and_modify(|pair| *pair = None).or_insert(Some((i, j)));
+        }
+    }
+    if welds.is_empty() {
+        return;
+    }
+    let mut edited = vec![false; faces.len()];
+    let mut occupied = std::collections::HashSet::new();
+    let mut rebuild = Vec::new();
+    for (i, &j) in remap.iter().enumerate() {
+        if i >= j {
+            continue;
+        }
+        // Duplicate directed welds cannot identify a unique pair of strips.
+        let Some(&Some((k, l))) = welds.get(&(key(j), key(i))) else { continue };
+        if !matches!(welds.get(&(key(i), key(j))), Some(Some(_))) {
+            continue;
+        }
+        if k <= l || i == l || j == k {
+            continue;
+        }
+        let (a, b) = (j as u32, l as u32);
+        let incident = |v| {
+            faces
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (f, _))| f.iter().position(|&p| p == v).map(|corner| (index, corner)))
+                .collect::<Vec<_>>()
+        };
+        let (aa, bb) = (incident(a), incident(b));
+        let ([left, right], [base, cap]) = (aa.as_slice(), bb.as_slice()) else { continue };
+        let (left, right, base, cap) = (*left, *right, *base, *cap);
+        let fan = [left, right, base, cap];
+        if fan.iter().any(|&(f, _)| faces[f].0.len() != 4 || occupied.contains(&f))
+            || parts[left.0] != parts[right.0]
+            || parts[base.0] != parts[cap.0]
+            || parts[left.0] == parts[base.0]
+        {
+            continue;
+        }
+        let at = |(f, c): (usize, usize), n: usize| faces[f].0[(c + n) % 4];
+        if at(left, 1) != at(right, 3)
+            || at(base, 3) != at(cap, 1)
+            || key(at(left, 3) as usize) != key(at(base, 1) as usize)
+            || key(at(right, 1) as usize) != key(at(cap, 3) as usize)
+        {
+            continue;
+        }
+        let p = |v: u32| positions[v as usize];
+        if !on_edge(p(b), p(at(left, 3)), p(a))
+            || !on_edge(p(b), p(at(right, 3)), p(a))
+            || !on_edge(p(a), p(at(cap, 3)), p(b))
+        {
+            continue;
+        }
+        // The later copy supplies both ends of the rebuilt seam.
+        let far = at(cap, 1);
+        let mut sources = remap
+            .iter()
+            .enumerate()
+            .skip(far as usize + 1)
+            .filter_map(|(x, &y)| (y == far as usize).then_some(x as u32));
+        let (Some(other), None) = (sources.next(), sources.next()) else { continue };
+        occupied.extend(fan.map(|(f, _)| f));
+        // Walk the two side quads from the shared corner, then the
+        // closing triangle. Keep the base in place. Rotating a quad
+        // by one corner also selects its other collision diagonal.
+        let mut emit = |(f, c): (usize, usize), offsets: &[usize]| {
+            let indices = offsets.iter().map(|n| (c + n) % 4);
+            let mut face: Vec<_> = indices.clone().map(|n| faces[f].0[n]).collect();
+            if f == cap.0 {
+                face[0] = other;
+                face[2] = a;
+            }
+            let uv = if uvs[f].len() == 4 { indices.map(|n| uvs[f][n]).collect() } else { uvs[f].clone() };
+            edited[f] = true;
+            rebuild.push(((face, faces[f].1), uv, parts[f]));
+        };
+        emit(right, &[0, 1, 2, 3]);
+        emit(left, &[2, 3, 0, 1]);
+        emit(cap, &[1, 2, 0]);
+        faces[base.0].0[base.1] = a;
+    }
+    if rebuild.is_empty() {
+        return;
+    }
+    discard_marked(faces, &edited);
+    discard_marked(uvs, &edited);
+    discard_marked(parts, &edited);
+    for (face, uv, part) in rebuild {
+        faces.push(face);
+        uvs.push(uv);
+        parts.push(part);
+    }
 }
 
 fn replace_faces(
@@ -847,6 +966,66 @@ fn check_cleanup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_corner_rebuilds_only_matching_strips() {
+        let gap = [0.000012, 0., 0.];
+        let positions = [
+            gap,
+            gap,
+            [0., 0., 2.],
+            [2., 0., 0.],
+            [2., 2., 0.],
+            [2., 0., 2.],
+            [0., 0., 0.],
+            [0., 0., 0.],
+            [0., 0., 2.],
+            [0., 2., 0.],
+            [-2., 0., 0.],
+            [-2., 2., 0.],
+            [-2., 0., 2.],
+        ];
+        let remap = [6, 1, 2, 3, 4, 5, 6, 1, 2, 9, 10, 11, 12];
+        let mut faces = vec![
+            (vec![4, 3, 6, 9], 1),
+            (vec![1, 3, 5, 2], 2),
+            (vec![9, 6, 10, 11], 1),
+            (vec![12, 10, 1, 2], 2),
+        ];
+        let mut uvs = vec![vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]; 4];
+        let mut parts = vec![0, 1, 0, 1];
+        let original = faces.clone();
+        // Reversing the indices of two welds must not select a different strip
+        // or move the closing triangle. Leave ambiguous fans intact.
+        for (extra, target) in [
+            (vec![gap, positions[6]], vec![13, 13]),
+            (vec![gap, positions[6]], vec![14, 14]),
+            (vec![[0., 0.002, 2.]], vec![2]),
+        ] {
+            let mut points = positions.to_vec();
+            points.extend(extra);
+            let mut mapping = remap.to_vec();
+            mapping.extend(target);
+            stitch_strips(&points, &mapping, &mut faces, &mut uvs, &mut parts);
+            assert_eq!(faces, original);
+        }
+        let mut separate = parts.clone();
+        separate[3] = 2;
+        stitch_strips(&positions, &remap, &mut faces, &mut uvs, &mut separate);
+        assert_eq!(faces, original);
+        let mut closed = positions;
+        closed[0] = closed[6];
+        closed[1] = closed[6];
+        stitch_strips(&closed, &remap, &mut faces, &mut uvs, &mut parts);
+        assert_eq!(faces, original);
+        stitch_strips(&positions, &remap, &mut faces, &mut uvs, &mut parts);
+        assert_eq!(
+            faces,
+            [(vec![6, 3, 5, 2], 2), (vec![6, 10, 11, 9], 1), (vec![4, 3, 6, 9], 1), (vec![8, 12, 6], 2)]
+        );
+        assert_eq!(parts, [1, 0, 0, 1]);
+        assert_eq!(uvs[3], [[0., 1.], [0., 0.], [1., 1.]]);
+    }
 
     fn strip(x: f32) -> Geometry {
         let positions = vec![[x, 0., 0.], [x, 0.4, 0.], [0., 0.4, 1.], [0., 0., 1.]];
