@@ -22,6 +22,7 @@ pub struct Record {
     pub checkpoints_ms: Vec<i32>,
     pub player: Option<String>,
     pub build: Option<String>,
+    pub start_landmark: Option<u32>,
     playback: Playback,
 }
 
@@ -70,6 +71,7 @@ impl Record {
             checkpoints_ms: Vec::new(),
             player: None,
             build: None,
+            start_landmark: None,
             playback: Playback::Controls,
         })
     }
@@ -136,6 +138,7 @@ impl Record {
             checkpoints_ms: ghost.checkpoints_ms.iter().flatten().copied().collect(),
             player: ghost.nickname.clone().or_else(|| ghost.login.clone()),
             build: ghost.exe_version.clone(),
+            start_landmark: ghost.start_landmark,
             playback: Playback::Ghost {
                 states: input_states,
                 starting_steer_limit,
@@ -162,7 +165,12 @@ impl Record {
     }
 
     fn open_target(&self, map: &Map, packs: &PackSet, target: PlaybackTarget) -> Result<Session> {
-        let options = OpenOptions { t0: self.run.t0, seed: self.run.seed, car: None };
+        let options = OpenOptions {
+            t0: self.run.t0,
+            seed: self.run.seed,
+            start_landmark: self.start_landmark,
+            ..Default::default()
+        };
         let clones = self.uses_author_clones().then_some(target);
         gearbox_world::Prepared::new_for_target(map, packs, target)?.open_with_clone_target(options, clones)
     }
@@ -326,6 +334,7 @@ mod tests {
             checkpoints_ms: vec![],
             player: None,
             build: Some(build.into()),
+            start_landmark: None,
             playback: Playback::Controls,
         }
     }
