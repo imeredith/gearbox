@@ -494,7 +494,7 @@ fn apply(
             let removed: Vec<_> = source_faces.iter().map(|&(part, f)| (parts[part].0, f)).collect();
             slots.replace(geometry, &removed, points)
         };
-        for &group in groups {
+        for group in cleaned_groups(geometry, &parts) {
             clean_group(&mut mesh, group)?;
         }
         ensure!(
@@ -533,6 +533,23 @@ fn apply(
         slots.append(geometry, &ids, &local, &added, &edges);
     }
     Ok(())
+}
+
+// The collision loader looks for a common ancestor above the first group. If it
+// owns every face, only the faces directly in that ancestor are cleaned.
+fn cleaned_groups(geometry: &[Geometry], parts: &[(usize, usize)]) -> std::ops::Range<usize> {
+    let (index, first) = parts[0];
+    let g = &geometry[index];
+    let mut group = first;
+    for _ in 0..g.group_parents.len() {
+        let Some(&parent) = g.group_parents.get(group).filter(|&&p| p != u32::MAX) else { break };
+        group = parent as usize;
+        if parts.iter().all(|&(i, part)| i == index && belongs_to(g, part, group)) {
+            let part = parts.iter().position(|&part| part == (index, group));
+            return part.map_or(0..0, |part| part..part + 1);
+        }
+    }
+    0..parts.len()
 }
 
 fn weld_groups(
@@ -1143,43 +1160,50 @@ mod tests {
         }
     }
 
+    // The server removes a cap pair from a root group, but keeps it in a group
+    // whose parent contains every deformed face.
     #[test]
-    fn each_visit_removes_its_own_opposing_caps() {
-        let mut g = strip(0.);
-        g.group_parents = vec![u32::MAX, 0];
-        g.face_groups = vec![1, 1];
-        g.faces.push((vec![3, 2, 1, 0], 7));
-        g.face_uvs.push(g.face_uvs[0].clone());
-        g.normals.push(g.normals[0].map(|x| -x));
-        g.ages.push((0, 1));
-        let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
-        // Pooling the parent and child visits makes the second pair look
-        // like a continuation of the first cap, leaving both faces behind.
-        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1)], &modifier, &mut Slots::default()).unwrap();
-        assert!(g.faces.is_empty());
+    fn caps_below_a_common_parent_are_kept() {
+        for (parent, kept) in [(u32::MAX, 0), (0, 4)] {
+            let mut g = strip(0.);
+            g.group_parents = vec![u32::MAX, parent];
+            g.face_groups = vec![1, 1];
+            g.faces.push((vec![3, 2, 1, 0], 7));
+            g.face_uvs.push(g.face_uvs[0].clone());
+            g.normals.push(g.normals[0].map(|x| -x));
+            g.ages.push((0, 1));
+            let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
+            let refs = if parent == 0 { [(0, 0), (0, 1)] } else { [(0, 1), (0, 1)] };
+            apply(std::slice::from_mut(&mut g), &refs, &modifier, &mut Slots::default()).unwrap();
+            assert_eq!(g.faces.len(), kept);
+        }
     }
 
     #[test]
-    fn nested_collision_groups_do_not_reverse_an_existing_weld() {
-        let mut g = strip(0.);
-        g.positions.push([0., 0.000061, 0.]);
-        g.group_parents = vec![u32::MAX, 0, 0];
-        // Group 2 is cleaned first. Its cap starts at the oldest face and keeps
-        // vertex 4. Group 1 encounters 0 first but must not bring it back.
-        for (first, group) in [(4, 1), (0, 1), (0, 2), (4, 2)] {
-            g.faces.push((vec![first, 1, 2, 3], 7));
-            g.face_groups.push(group);
-            g.face_uvs.push(g.face_uvs[0].clone());
-            g.normals.push(g.normals[0]);
-            g.ages.push((0, g.ages.len() as u32));
+    fn only_the_common_parent_of_nested_groups_is_cleaned() {
+        // The dedicated server keeps both nearly coincident corners, because
+        // the one face directly in the parent has nothing to weld. Without a
+        // common parent it cleans every group and one corner survives.
+        for (parent, corners) in [(0, vec![0, 4, 4, 0, 4, 4, 0, 0, 4]), (u32::MAX, vec![0; 9])] {
+            let mut g = strip(0.);
+            g.positions.push([0., 0.000061, 0.]);
+            g.group_parents = vec![u32::MAX, parent, parent];
+            for (first, group) in [(4, 1), (0, 1), (0, 2), (4, 2)] {
+                g.faces.push((vec![first, 1, 2, 3], 7));
+                g.face_groups.push(group);
+                g.face_uvs.push(g.face_uvs[0].clone());
+                g.normals.push(g.normals[0]);
+                g.ages.push((0, g.ages.len() as u32));
+            }
+            let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
+            let refs: &[_] = if parent == 0 {
+                &[(0, 0), (0, 1), (0, 2)]
+            } else {
+                &[(0, 2), (0, 1), (0, 0), (0, 1), (0, 2)]
+            };
+            apply(std::slice::from_mut(&mut g), refs, &modifier, &mut Slots::default()).unwrap();
+            assert_eq!(g.faces.iter().map(|f| f.0[0]).collect::<Vec<_>>(), corners);
         }
-        let modifier = Deformation { mode: ReadMode::Collision, ..straight(0., 1.) };
-        apply(std::slice::from_mut(&mut g), &[(0, 0), (0, 1), (0, 2)], &modifier, &mut Slots::default())
-            .unwrap();
-        // Collision output numbers source vertices in descending order.
-        // Faces stay in their own group even when an ancestor selects them.
-        assert_eq!(g.face_groups, [2, 2, 1, 1, 0, 1, 1, 2, 2]);
-        assert_eq!(g.faces.iter().map(|f| f.0[0]).collect::<Vec<_>>(), [0; 9]);
     }
 
     #[test]
