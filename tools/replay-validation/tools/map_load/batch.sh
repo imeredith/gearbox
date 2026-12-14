@@ -47,3 +47,14 @@ jq -c 'select(.relatedReplayIds|length>0)|{mapId,mapUid,relatedReplayIds}' "$wor
 jq -s '{checked:length, reused:map(select(.reused))|length}' "$work/report.jsonl"
 echo "$work"
 jq -r '[.mode,.stage,.error] | @tsv' "$work/report.jsonl" | sort | uniq -c | sort -nr
+
+# Scan the maps independently of the loader, which may accept a map with missing items.
+mkdir -p "$gb/packages/packs/examples"
+cmp -s tools/map_load/missing_items.rs "$gb/packages/packs/examples/missing_items.rs" ||
+  cp tools/map_load/missing_items.rs "$gb/packages/packs/examples/"
+CARGO_BUILD_JOBS=1 CARGO_INCREMENTAL=0 nice cargo +stable build --offline --locked --release \
+  --target-dir "$gb/target" --manifest-path "$gb/Cargo.toml" -p gearbox-packs --example missing_items
+jq -r 'select(.skip==null)|.path' "$work/maps.jsonl" |
+  nice "$gb/target/release/examples/missing_items" "$packs" > "$work/missing-items.partial"
+mv "$work/missing-items.partial" "$work/missing-items.jsonl"
+jq -s '{missingItems: (map(.result)|group_by(.)|map({(.[0]): length})|add)}' "$work/missing-items.jsonl"

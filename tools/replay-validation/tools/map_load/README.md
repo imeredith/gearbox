@@ -48,7 +48,8 @@ The bundled `tools/map_load/exclusions.jsonl` always applies. Optional
 and a `server` object. Rows containing a `server.error` key block both
 the ID and UID. The script prints the batch directory containing
 `maps.jsonl`, `report.jsonl`, `map-results.jsonl`, `map-failures.jsonl`,
-`no-replays.jsonl`, `uid-mismatches.jsonl` and `replay-links.jsonl`.
+`no-replays.jsonl`, `uid-mismatches.jsonl`, `replay-links.jsonl` and
+`missing-items.jsonl`.
 
 Each pass inventories top-level numeric `ID.Map.Gbx` files. The downloader
 renames completed files into place, so a file arriving after enumeration
@@ -79,6 +80,60 @@ For an older batch without `loaderSha256`, also supply
 `--seed-loader-sha256 HASH` from `sha256sum` of the exact executable that
 produced the batch. If its identity is uncertain, omit the seed. A missing
 or different loader hash rejects the import.
+
+## Find missing custom items
+
+A map can place a custom item that it doesn't contain. The dedicated server still
+loads such a map and leaves the item out, and a Gearbox build may do the same. The
+loader then reports `stage=ok` for an incomplete track. `missing_items.rs` reports
+the omission in every case. It parses the file and looks up each placed item and
+custom block in the embedded files and the packs. It never prepares the map.
+
+`batch.sh` scans every map it gives to the loader and writes `missing-items.jsonl`.
+It scans all of them on each pass, about 10 ms per file, including reused results.
+To scan new downloads, pass the log of the watcher to the executable that the batch
+built. Any list of maps and `.Replay.Gbx` files works. A replay is checked through
+its embedded map.
+
+```sh
+scan=tools/map_load/.cache/gearbox-COMMIT/target/release/examples/missing_items
+jq -r 'select(.stage!="skipped")|.path' live-maps.jsonl | "$scan" "$PACKS" > missing-items.jsonl
+jq -c 'select(.result!="complete")' missing-items.jsonl
+```
+
+Each file gives one row. `result` is `missing` if any asset is missing, otherwise
+`uninspectable` if anything is in doubt, otherwise `complete`. `error` explains a file
+that could not be read or parsed. `assets` lists every reference without an asset,
+with its `placements` and how many of them are `waypoints`, such as checkpoints.
+
+| Asset `status` | Meaning |
+| --- | --- |
+| `unresolved` | The embedded list, the embedded files and the packs all lack the name |
+| `listed_missing` | The embedded list has the name, but the file is absent |
+| `uninspectable` | Neither can be shown. `reason` says why, such as two files with one name, an embedded file that isn't an item, or no packs for the item's environment |
+
+- Exit 0 means that every file has a row, not that the maps are complete. A nonzero
+  exit means the output is incomplete.
+- Use the full game's Packs. The scan refuses a folder without Stadium items, since
+  every official item would look missing.
+- `complete` covers placed items and custom blocks only. Official blocks, textures and
+  the contents of an embedded file aren't checked. The loader finds a damaged file.
+- The author's own installation may have the missing items. The scan sees only the
+  map and the packs.
+- A missing item says nothing about a replay. Never add geometry for it, and never
+  count the map as a fix.
+
+On 10,992 archived maps and replays, the scan reported three maps as missing items:
+150929 (1 placement), 209870 (70 placements, 10 of them checkpoints) and 276600
+(5 placements). It reported 187733 as uninspectable, since Gearbox `de5e721`
+can't parse it. The other 10,988 files were complete.
+
+The scan has its own tests. Run them in the checkout that the batch made:
+
+```sh
+CARGO_BUILD_JOBS=1 cargo +stable test --offline --locked --release -p gearbox-packs \
+  --example missing_items --manifest-path tools/map_load/.cache/gearbox-COMMIT/Cargo.toml
+```
 
 ## Interpreting results
 

@@ -1,6 +1,8 @@
 import fcntl
 import io
 import json
+import os
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -220,6 +222,52 @@ class MapLoadTest(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertIn("already running", proc.stderr)
         self.assertEqual(list(cache.glob("gearbox-*")), [])
+
+    @unittest.skipUnless(shutil.which("jq"), "needs jq")
+    def test_batch_reports_missing_items_of_a_map_that_loads(self):
+        root = self.files / "checkout"
+        tool = root / "tools/replay-validation/tools/map_load"
+        shutil.copytree(Path(report.__file__).parent, tool, ignore=shutil.ignore_patterns(".cache", "__pycache__"))
+        (root / "packages/world").mkdir(parents=True)
+        (root / "packages/world/Cargo.toml").touch()
+        for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+            subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x", "-C", root, *args], check=True)
+        # A stand-in for Cargo "builds" a tolerant loader, and a scan that fails on request.
+        stubs = self.files / "bin"
+        stubs.mkdir()
+        for name, code in {
+            "cargo": """while [ $# -gt 0 ]; do
+                case $1 in --target-dir) target=$2;; --example) name=$2;; esac; shift
+                done
+                mkdir -p "$target/release/examples"
+                cp "$(dirname "$0")/$name" "$target/release/examples/" """,
+            "map_load": r"""while read -r path; do printf 'A\tok\t\n'; done""",
+            "missing_items": r"""[ -z "$SCAN_FAILS" ] || exit 1
+                while read -r path; do printf '{"path":"%s","result":"missing"}\n' "$path"; done""",
+        }.items():
+            (stubs / name).write_text("#!/bin/sh\n" + code + "\n")
+            (stubs / name).chmod(0o755)
+        (self.files / "2.Map.Gbx").write_bytes(self.data)
+        env = dict(os.environ, PATH=f"{stubs}:{os.environ['PATH']}", MAP_FILES=str(self.files),
+                   PACKS=str(self.files))
+        env.pop("SERVER_REFERENCE", None)
+
+        def batch(**extra):
+            return subprocess.run(["bash", "tools/map_load/batch.sh"], cwd=tool.parents[1], env=dict(env, **extra),
+                                  capture_output=True, text=True, timeout=60)
+
+        done = batch()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        work, = (tool / ".cache").glob("batch.*")
+        loaded, = map(json.loads, (work / "map-results.jsonl").read_text().splitlines())
+        scanned, = map(json.loads, (work / "missing-items.jsonl").read_text().splitlines())
+        self.assertEqual((loaded["stage"], scanned["result"]), ("ok", "missing"))
+        self.assertEqual(scanned["path"], loaded["path"])
+
+        # A failed scan is an error, never an empty report.
+        self.assertNotEqual(batch(SCAN_FAILS="1").returncode, 0)
+        self.assertEqual(len(list((tool / ".cache").glob("batch.*/missing-items.jsonl"))), 1)
+        self.assertEqual(len(list((tool / ".cache").glob("batch.*/map-results.jsonl"))), 2)
 
     @patch.object(report, "load")
     def test_completed_chunk_survives_interrupted_process(self, load):
