@@ -195,6 +195,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
 | Do deformed crystal items have the server's collision meshes? | [Crystal mesh comparison](tools/crystal_mesh/) |
 | Which random distances does the server give a crystal's vertices? | [Crystal chaos trace](tools/crystal_chaos/) |
+| Which ghost and input stream does the server drive when a replay has several? | [Driver selection](tools/driver/) |
 | Did the route or a split change? | [Trajectory comparison](tools/trajectory/) |
 | Which recordings does a moving obstacle change reach? | [Moving obstacle survey](tools/obstacle_drift/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
