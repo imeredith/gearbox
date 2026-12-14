@@ -382,6 +382,7 @@ fn read_layers(
     let n = ctx.layout.nodes.iter().find(|n| n.start == start).context("crystal node")?;
     let mut r = cursor(ctx.buf, start)?;
     let mut out = Crystal::default();
+    let mut slots: [crate::crystal_cleanup::Slots; 3] = Default::default();
     loop {
         let chunk = r.u32()?;
         match chunk {
@@ -405,6 +406,10 @@ fn read_layers(
                     let layer_id = ids.read(&mut r)?;
                     r.string()?;
                     let enabled = (if v >= 1 { r.bool32()? } else { true }) && mode != ReadMode::CollectIds;
+                    // These add, remove or rebuild vertices and edges.
+                    if enabled && matches!(kind, 1 | 5 | 8 | 9 | 13) {
+                        slots.iter_mut().for_each(|s| s.unknown = true);
+                    }
                     match kind {
                         13 => {
                             let voxels = crate::crystal_voxels::Voxels::read(&mut r)?;
@@ -522,13 +527,16 @@ fn read_layers(
                                     "crystal deformation with an enclosing/parameter id table in {}",
                                     ctx.path
                                 );
-                                for (geometry, source, trigger, kind) in [
+                                for ((geometry, source, trigger, kind), slots) in [
                                     (&mut out.geometry, &layers, false, "collision"),
                                     (&mut out.triggers, &layers, true, "trigger"),
                                     (&mut out.visual_geometry, &visual_layers, false, "visual"),
-                                ] {
+                                ]
+                                .into_iter()
+                                .zip(&mut slots)
+                                {
                                     crate::crystal_deformation::apply_layers(
-                                        geometry, source, &refs, &modifier, trigger,
+                                        geometry, source, &refs, &modifier, trigger, slots,
                                     )
                                     .with_context(|| {
                                         format!("deforming {kind} layer {layer_id:?} in {}", ctx.path)
