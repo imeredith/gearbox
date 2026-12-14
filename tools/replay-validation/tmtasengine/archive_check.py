@@ -12,11 +12,12 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import benchmark, reference
+from . import batch, benchmark, reference
 
 UID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 FIELDS = ("mapUid", "declaredMs", "timeMs", "checkpoints", "respawns")
 TOOLS = ("baseline", "candidate", "server")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def read_time(files, mid, rid, uid):
@@ -73,8 +74,10 @@ def sanitized(data, server):
     return result
 
 
-def measure(name, exe, packs, replay, digest):
+def measure(name, exe, packs, replay, digest, adapter=None):
     server = name == "server"
+    simulate = adapter.simulate if adapter else benchmark.simulate
+    used = {"batchSha256": adapter.digest} if adapter else {}
     try:
         if server:
             data = benchmark.run_server(exe, replay)
@@ -83,15 +86,20 @@ def measure(name, exe, packs, replay, digest):
             if data["serverSha256"] != digest:
                 raise RuntimeError("Changed server")
         else:
-            data = benchmark.simulate(exe, packs, replay)
-        result = sanitized(data, server)
+            data = simulate(exe, packs, replay)
+        result = {**sanitized(data, server), **used}
         if server:
             result["serverSha256"] = digest
         return result
+    except batch.Difference:
+        raise
     except RuntimeError as exc:
-        return {"error": benchmark.error_kind(str(exc), server=server)}
+        error = benchmark.error_kind(str(exc), server=server)
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError):
-        return {"error": "transient"}
+        error = "transient"
+    if adapter and error == "transient":
+        adapter.stop()  # As with single files, the next replay gets a new process and packs.
+    return {"error": error, **used}
 
 
 def classify(row):
@@ -138,6 +146,11 @@ def seed_result(row, name):
     if not isinstance(data, dict):
         return None
     server = name == "server"
+    used = {}
+    if not server and "batchSha256" in data:
+        used["batchSha256"] = data["batchSha256"]
+        if not isinstance(used["batchSha256"], str) or not SHA256.fullmatch(used["batchSha256"]):
+            return None
     if "error" in data:
         error = data["error"]
         if error == "adapter_error" and row.get("server", {}).get("error"):
@@ -145,7 +158,7 @@ def seed_result(row, name):
         allowed = ("identity", "replay_error")
         if not server:
             allowed += ("unsupported_vehicle", "adapter_error")
-        return {"error": error} if error in allowed else None
+        return {"error": error, **used} if error in allowed else None
     try:
         result = sanitized(data, server)
     except (KeyError, TypeError, ValueError):
@@ -156,7 +169,7 @@ def seed_result(row, name):
         if data.get("serverSha256") != row["serverSha256"]:
             return None
         result["serverSha256"] = row["serverSha256"]
-    return result
+    return {**result, **used}
 
 
 def read_seeds(paths, hashes):
@@ -186,7 +199,7 @@ def read_seeds(paths, hashes):
     return seeds, crashes
 
 
-def check(args, hashes, mid, uid, rid, previous, seeds, crashes):
+def check(args, hashes, mid, uid, rid, previous, seeds, crashes, adapters):
     files = args.data_dir / "files"
     replay = files / f"{rid}.Replay.Gbx"
     track = files / f"{mid}.Map.Gbx"
@@ -234,7 +247,10 @@ def check(args, hashes, mid, uid, rid, previous, seeds, crashes):
         elif name in seeded:
             row[name] = seeded[name]
         else:
-            row[name] = measure(name, getattr(args, name), args.packs, replay, hashes[name + "Sha256"])
+            row[name] = measure(
+                name, getattr(args, name), args.packs, replay, hashes[name + "Sha256"],
+                adapters.get(name),
+            )
     row["disposition"] = classify(row)
     if not row["retry"] and row["disposition"] != "server_error":
         row["regression"] = benchmark.regression(
@@ -276,6 +292,20 @@ def completed(files, row):
 
 def run(args):
     hashes = {name + "Sha256": reference.sha256(getattr(args, name)) for name in TOOLS}
+    adapters = {
+        name: batch.Reusable(
+            getattr(args, name), hashes[name + "Sha256"], args.packs, args.batch_checks
+        )
+        for name in getattr(args, "batch", ())
+    }
+    try:
+        return follow(args, hashes, adapters)
+    finally:
+        for adapter in adapters.values():
+            adapter.stop()
+
+
+def follow(args, hashes, adapters):
     db_path = (args.data_dir / "archive.sqlite3").resolve()
     target = args.results.resolve()
     if target.is_relative_to(db_path.parent / "files") or (
@@ -316,7 +346,8 @@ def run(args):
                         if args.follow_until is not None and time.time() >= args.follow_until:
                             return count
                         row = check(
-                            args, hashes, mid, uid, rid, previous.get(rid, {}), seeds, crashes
+                            args, hashes, mid, uid, rid, previous.get(rid, {}), seeds, crashes,
+                            adapters,
                         )
                         log.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
                         log.flush()
@@ -345,11 +376,19 @@ def main():
     parser.add_argument("--packs", type=Path, default=Path(os.getenv("TM_PACKS", benchmark.DEFAULT_PACKS)))
     parser.add_argument("--seed-from", type=Path, action="append", default=[], metavar="JSONL",
                         help="Reuse matching measurements from a prior archive check (repeatable)")
+    parser.add_argument("--batch", nargs="+", choices=TOOLS[:2], default=[], metavar="TOOL",
+                        help="Keep one process for the baseline, candidate or both, using the "
+                        "tmtas-batch that tmtasengine.batch built beside the given adapter")
+    parser.add_argument("--batch-checks", type=int, default=5, metavar="N",
+                        help="Compare the first N new runs of each batch adapter with the "
+                        "single-file adapter (default: %(default)s)")
     parser.add_argument("--follow-until", type=utc_timestamp, metavar="UTC")
     parser.add_argument("--limit", type=int)
     args = parser.parse_args()
     if args.limit is not None and args.limit < 1:
         parser.error("--limit must be positive")
+    if args.batch_checks < 1:
+        parser.error("--batch-checks must be positive")
     if not args.packs.is_dir() or not (args.server.resolve().parent / "Packs").is_dir():
         parser.error("Missing Gearbox or dedicated server packs")
     executables = [getattr(args, name) for name in TOOLS]

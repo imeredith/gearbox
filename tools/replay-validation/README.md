@@ -86,6 +86,22 @@ python3 -m tmtasengine.archive_check --data-dir "$archive" \
   --server "$TM_SERVER" --results .cache/archive-check.jsonl
 ```
 
+Each adapter normally loads the packs again for every replay. Add `--batch candidate` or `--batch baseline candidate` to keep one `tmtas-batch` process for each named tool instead. Replays still run one at a time, each in its own fork.
+
+```bash
+# Builds tmtas-sim, tmtas-batch and a record of both hashes in .cache/batch/KEY
+python3 -c 'import sys, pathlib, tmtasengine.batch as b; print(b.build(pathlib.Path(sys.argv[1])))' "$after"
+python3 -m tmtasengine.archive_check --data-dir "$archive" \
+  --baseline /path/to/baseline-adapter --candidate .cache/batch/KEY/tmtas-sim \
+  --server "$TM_SERVER" --results .cache/archive-check.jsonl --batch candidate
+```
+
+- Keep giving the single-file adapter to `--baseline` and `--candidate`. Its hash still names the build, so `--seed-from` and resuming work with or without `--batch`. A result from the batch adapter also has `batchSha256`.
+- `tmtas-sim`, `tmtas-batch` and `tmtas-batch.sha256` must stay together. The check stops before writing anything if the hashes show that the two adapters weren't built together.
+- The first 5 new replays of each tool also run in the single-file adapter. The check stops at a difference without logging that replay. Change the number with `--batch-checks N`.
+- A timeout, lost process or other transient failure is logged as usual and affects that replay only. The next replay starts a new process.
+- A process starts only when a replay needs it, then keeps its packs in memory until the check ends. Restart the check after a game update.
+
 ## Inventory originals and extend a reference
 
 Find which replay files already have trusted server results and which still need one. This reads local files only. It hashes the server executable but never starts it, and leaves every input unchanged, so an archive worker can keep running.

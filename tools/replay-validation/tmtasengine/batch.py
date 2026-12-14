@@ -12,8 +12,11 @@ import subprocess
 from pathlib import Path
 
 from . import benchmark, qualify
+from .reference import sha256
 
 TIMEOUT = 120  # per replay, as in benchmark.simulate
+ADAPTERS = ("tmtas-sim", "tmtas-batch")
+PAIR = "tmtas-batch.sha256"  # Both hashes, written when the two adapters are built together.
 # The single-file adapter's argument parsing and pack loading, and their batch replacements.
 SUBSTITUTIONS = (
     ('''fn main() -> Result<()> {
@@ -51,9 +54,21 @@ def build(checkout):
         cwd=root, check=True,
     )
     # Keep the binaries here so that the target directory can be cleaned.
-    for name in ("tmtas-sim", "tmtas-batch"):
+    (root / PAIR).unlink(missing_ok=True)
+    for name in ADAPTERS:
         shutil.copy2(target / "release" / name, root / name)
+    (root / PAIR).write_text("".join(f"{sha256(root / name)}  {name}\n" for name in ADAPTERS))
     return root / "tmtas-batch"
+
+
+def paired(single, digest):
+    """The batch adapter built with this single-file adapter, and its hash."""
+    exe = single.resolve().with_name("tmtas-batch")
+    found = sha256(exe)
+    expected = "".join(f"{h}  {name}\n" for h, name in zip((digest, found), ADAPTERS, strict=True))
+    if exe.with_name(PAIR).read_text() != expected:
+        raise ValueError(f"{exe} was not built with {single.name}. Rebuild both with tmtasengine.batch")
+    return exe, found
 
 
 class Batch:
@@ -110,6 +125,42 @@ class Batch:
         return json.loads(result["stdout"])
 
 
+class Difference(ValueError):
+    """The two adapters disagree, so no batch result can be trusted."""
+
+
+class Reusable:
+    """A batch process that starts on first use, and again after `stop`.
+
+    The first `checks` replays also run in the single-file adapter it was built with.
+    """
+
+    def __init__(self, single, digest, packs, checks):
+        self.single, self.packs, self.checks = single, packs, checks
+        self.exe, self.digest = paired(single, digest)
+        self.batch = None
+
+    def simulate(self, _exe, packs, path):
+        if self.batch is None:
+            if sha256(self.exe) != self.digest:
+                raise Difference("The batch adapter changed during the check")
+            self.batch = Batch(self.exe, self.packs)
+        compared = self.checks > 0
+        self.batch.single = self.single if compared else None
+        try:
+            return self.batch.simulate(None, packs, path)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            compared = False  # A RuntimeError is the replay's own result, so it counts.
+            raise
+        finally:
+            self.checks -= compared
+
+    def stop(self):
+        if self.batch:
+            self.batch.__exit__()
+            self.batch = None
+
+
 def verify(result, single, packs, path):
     proc = subprocess.run([single, packs, path], capture_output=True, check=False, timeout=TIMEOUT)
     expected = {
@@ -121,7 +172,7 @@ def verify(result, single, packs, path):
     for item in (result, expected):
         item["stderr"] = re.sub(r"(?m)^(thread '.*?') \(\d+\)", r"\1", item["stderr"])
     if result != expected:
-        raise ValueError(f"Batch and single-file results differ for {Path(path).name}")
+        raise Difference(f"Batch and single-file results differ for {Path(path).name}")
 
 
 def main():

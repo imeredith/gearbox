@@ -1,11 +1,14 @@
 import argparse
+import io
 import json
+import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -386,6 +389,163 @@ class ArchiveCheckTests(unittest.TestCase):
         self.assertEqual(worker.utc_timestamp("1970-01-01T00:00:10Z"), 10)
         with self.assertRaises(argparse.ArgumentTypeError):
             worker.utc_timestamp("2026-12-15T07:15:00")
+
+    def batches(self, checks=1, tools=worker.TOOLS[:2]):
+        """Give each tool a paired stand-in: the replay's bytes pick its reply from `replies`."""
+        self.replies = self.root / "replies"
+        self.replies.mkdir()
+        self.starts = self.root / "starts"
+        self.starts.touch()
+        for name in tools:
+            folder = self.root / (name + "-build")
+            folder.mkdir()
+            single, exe = folder / "tmtas-sim", folder / "tmtas-batch"
+            code = f"""#!{sys.executable}
+import json, os, sys
+single = os.path.basename(sys.argv[0]) == "tmtas-sim"
+if not single:
+    open({str(self.starts)!r}, "a").write({name!r} + "\\n")
+for path in sys.argv[2:] if single else map(str.strip, sys.stdin):
+    reply = {str(self.replies)!r} + "/{name}-" + os.path.basename(path).partition(".")[0]
+    reply = json.load(open(reply)) if os.path.exists(reply) else {self.valid!r}
+    if reply == "die once":
+        os.unlink({str(self.replies)!r} + "/{name}-" + os.path.basename(path).partition(".")[0])
+        sys.exit(3)
+    if reply == "single differs":
+        reply = dict({self.valid!r}, timeMs=1 if single else 123)
+    error = reply.get("stderr", "")
+    out = "" if error else json.dumps(reply)
+    if single:
+        sys.stderr.write(error)
+        print(out, end="")
+        sys.exit(1 if error else 0)
+    print(json.dumps(dict(code=1 if error else 0, stdout=out, stderr=error)), flush=True)
+"""
+            for path in (single, exe):
+                path.write_text(code + f"# {path.name}\n")
+                path.chmod(0o700)
+            (folder / worker.batch.PAIR).write_text("".join(
+                f"{worker.reference.sha256(path)}  {path.name}\n" for path in (single, exe)
+            ))
+            setattr(self.args, name, single)
+        self.args.batch, self.args.batch_checks = list(tools), checks
+        # Only the default path uses this, so a call would mean an adapter was bypassed.
+        self.sim.side_effect = AssertionError("single-file run outside the batch adapter")
+
+    def reply(self, tool, rid, value):
+        (self.replies / f"{tool}-{rid}").write_text(json.dumps(value))
+
+    def test_batch_reuses_one_process_per_tool_and_changes_only_its_label(self):
+        for mid in (1, 2, 3):
+            self.add(mid, mid + 10)
+        self.batches()
+        self.reply("baseline", 12, dict(self.valid, timeMs=120))
+        self.reply("candidate", 13, {"stderr": "Error: unsupported surface SECRET"})
+        self.assertEqual(worker.run(self.args), 3)
+        self.assertEqual(sorted(self.starts.read_text().split()), ["baseline", "candidate"])
+        self.assertEqual(self.server.call_count, 3)
+        rows = self.rows()
+        self.assertEqual([r["disposition"] for r in rows], ["exact", "exact", "adapter_error"])
+        self.assertEqual([r["qualifies"] for r in rows], [False, True, False])
+        self.assertEqual([r["regression"] for r in rows], [False, False, True])
+        for name in worker.TOOLS[:2]:
+            digest = worker.reference.sha256(getattr(self.args, name).with_name("tmtas-batch"))
+            self.assertEqual({r[name].pop("batchSha256") for r in rows}, {digest})
+
+        self.seed()
+        self.args.batch = []
+        self.args.seed_from = []
+        self.sim.side_effect = simulate
+        worker.run(self.args)
+        self.assertEqual(self.rows(), rows)
+
+    def test_batch_resume_and_seeds_start_no_process_and_keep_the_label(self):
+        self.add(1, 11)
+        self.batches()
+        worker.run(self.args)
+        first, = self.rows()
+        self.starts.write_text("")
+        self.assertEqual(worker.run(self.args), 0)
+        self.seed()
+        self.assertEqual(worker.run(self.args), 1)
+        self.assertEqual(self.rows(), [first])
+        self.assertEqual(self.starts.read_text(), "")
+        self.server.assert_not_called()
+
+    def test_lost_batch_process_is_transient_and_replaced_without_new_server_work(self):
+        self.add(1, 11)
+        self.add(2, 12)
+        self.batches()
+        self.reply("candidate", 11, "die once")
+        self.assertEqual(worker.run(self.args), 2)
+        self.assertEqual(worker.run(self.args), 1)
+        lost, other, retried = self.rows()
+        self.assertEqual(lost["candidate"]["error"], "transient")
+        self.assertTrue(lost["retry"])
+        self.assertEqual([other["disposition"], retried["disposition"]], ["exact", "exact"])
+        self.assertEqual(retried["replayId"], 11)
+        self.assertEqual(self.server.call_count, 2)
+        self.assertEqual(self.starts.read_text().split().count("baseline"), 1)
+
+    def test_batch_reopens_the_packs_after_they_fail_to_open(self):
+        for mid in (1, 2, 3):
+            self.add(mid, mid + 10)
+        self.batches(tools=["candidate"])
+        self.sim.side_effect = None
+        self.reply("candidate", 11, {"stderr": "Error: open game packs"})
+        self.assertEqual(worker.run(self.args), 3)
+        self.assertEqual([r["disposition"] for r in self.rows()], ["transient", "exact", "exact"])
+        self.assertNotIn("batchSha256", self.rows()[0]["baseline"])
+        self.assertEqual(self.starts.read_text().split(), ["candidate"] * 2)
+
+    def test_batch_unsupported_vehicle_still_skips_the_server(self):
+        self.add(1, 242563)
+        self.batches()
+        for name in worker.TOOLS[:2]:
+            self.reply(name, 242563, {"stderr": "Error: prepare world\n\nCaused by:\n    unsupported session car BayCar"})
+        self.assertEqual(worker.run(self.args), 1)
+        self.assertEqual(worker.run(self.args), 0)
+        self.server.assert_not_called()
+        self.assertEqual(self.rows()[0]["disposition"], "unsupported_vehicle")
+
+    def test_batch_difference_stops_before_the_row_is_written(self):
+        self.add(1, 11)
+        self.add(2, 12)
+        self.batches(checks=2)
+        self.reply("candidate", 12, "single differs")
+        with self.assertRaisesRegex(worker.batch.Difference, "differ for 12"):
+            worker.run(self.args)
+        self.assertEqual([r["replayId"] for r in self.rows()], [11])
+
+    def test_batch_must_be_the_one_built_with_the_adapter(self):
+        self.add(1, 11)
+        self.batches()
+        single = self.args.candidate
+        stray = self.root / "stray"
+        shutil.copy2(single, stray)
+        self.args.candidate = stray
+        with self.assertRaises(FileNotFoundError):
+            worker.run(self.args)
+        self.args.candidate = single
+        for path in (single.with_name("tmtas-batch"), single):
+            path.write_bytes(path.read_bytes() + b"#")
+            with self.subTest(path.name), self.assertRaisesRegex(ValueError, "not built with"):
+                worker.run(self.args)
+        self.assertFalse(self.args.results.exists())
+        self.assertEqual(self.starts.read_text(), "")
+
+    def test_batch_flag_reports_a_missing_pair(self):
+        (self.root / "Packs").mkdir()
+        for name in worker.TOOLS:
+            getattr(self.args, name).chmod(0o700)
+        argv = ["archive_check", "--packs", self.root, "--batch", "candidate"]
+        for key in ("data_dir", "results", *worker.TOOLS):
+            argv += ["--" + key.replace("_", "-"), getattr(self.args, key)]
+        with patch.object(sys, "argv", list(map(str, argv))), patch.object(worker.os, "nice"), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as stop:
+            worker.main()
+        self.assertEqual(stop.exception.code, 1)
+        self.assertIn("tmtas-batch", err.getvalue())
 
     def test_results_cannot_overwrite_archive(self):
         self.args.results = self.db

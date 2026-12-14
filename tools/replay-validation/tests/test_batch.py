@@ -243,6 +243,9 @@ class ForkTests(unittest.TestCase):
             copy.write_text(path.read_text())
         with patch.object(benchmark, "ROOT", root), patch.dict(os.environ, CARGO_TARGET_DIR=str(root / "t")):
             exe = batch.build(root / "gearbox")
+        single = exe.with_name("tmtas-sim")
+        digests = [reference.sha256(path) for path in (single, exe)]
+        self.assertEqual(batch.paired(single, digests[0]), (exe, digests[1]))
 
         actions = ["ok", "abort", "ok", "panic", "broken", "identity", "noisy", "overflow", "ok"]
         files = []
