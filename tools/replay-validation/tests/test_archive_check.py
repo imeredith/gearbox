@@ -1,6 +1,7 @@
 import argparse
 import io
 import json
+import os
 import shutil
 import signal
 import sqlite3
@@ -389,6 +390,29 @@ class ArchiveCheckTests(unittest.TestCase):
         self.assertEqual(worker.utc_timestamp("1970-01-01T00:00:10Z"), 10)
         with self.assertRaises(argparse.ArgumentTypeError):
             worker.utc_timestamp("2026-12-15T07:15:00")
+
+    def test_newly_downloaded_replays_precede_the_rest_of_the_backlog(self):
+        self.add(7, 71)
+        self.add(8, 81)
+        os.utime(self.files / "71.Replay.Gbx", (1, 1))
+        os.utime(self.files / "81.Replay.Gbx", (2, 2))
+        self.args.follow_until = 60
+        self.args.limit = 3
+        now = 0
+
+        def during_check(*args, **kwargs):
+            nonlocal now
+            if not now:
+                self.add(2, 21)
+                now = 31
+            return self.server_result
+
+        self.server.side_effect = during_check
+        with patch.object(worker, "time") as clock:
+            clock.time.side_effect = lambda: now
+            self.assertEqual(worker.run(self.args), 3)
+            clock.sleep.assert_not_called()
+        self.assertEqual([r["replayId"] for r in self.rows()], [81, 21, 71])
 
     def batches(self, checks=1, tools=worker.TOOLS[:2]):
         """Give each tool a paired stand-in: the replay's bytes pick its reply from `replies`."""

@@ -10,6 +10,26 @@ untouched. The example opens Packs once per process, parses each map,
 prepares the world and opens a default session. It does not drive or
 validate replays. Loader success alone never qualifies a replay fix.
 
+## Watch new downloads
+
+After building the map loader, run this from the same directory as the batch command.
+Choose a future UTC deadline. Without a deadline the command checks the directory once.
+
+```sh
+python3 -m tools.map_load.follow --files /path/to/archive/files \
+  --probe /path/to/target/release/examples/map_load --packs /path/to/Packs \
+  --reference /path/to/server.jsonl --output live-maps.jsonl \
+  --follow-until 2026-12-15T07:15:00Z
+```
+
+The watcher reads complete map files every 30 seconds between passes, independently
+of replay availability. It rechecks load failures and prints their IDs. The JSONL
+log separates failures, identifier conflicts and skipped files. Use the same log
+to resume with the same loader, packs and exclusions. A changed file is checked
+again. Use a fresh log for another build. If a separate batch is already checking
+a frozen inventory, pass `--covered /path/to/batch/maps.jsonl` to skip just those
+map IDs with matching file hashes. Keep that batch's results alongside this log.
+
 ## Incremental checks
 
 Supply local directories for both inputs. For a smoke test, use a

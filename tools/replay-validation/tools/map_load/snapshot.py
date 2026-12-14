@@ -15,12 +15,12 @@ def player_model(header):
     return match[1].decode() if match and match[1] else None
 
 
-def inventory(files, server_log):
+def inventory(files, server_log, *, paths=None):
     crashes = [row for row in map(json.loads, server_log) if "error" in row["server"]]
     blocked_ids = {row["mapId"] for row in crashes}
     blocked_uids = {row["mapUid"] for row in crashes}
     seen = {}
-    for path in sorted(files.glob("*.Map.Gbx")):
+    for path in sorted(files.glob("*.Map.Gbx") if paths is None else paths):
         if not re.fullmatch(r"[0-9]+\.Map\.Gbx", path.name) or not path.is_file():
             continue
         mid = int(path.name.split(".")[0])

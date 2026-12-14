@@ -95,7 +95,7 @@ python3 -m tmtasengine.sample --count 500 --seed 20261214 > .cache/benchmark/sam
 python3 -m tmtasengine.benchmark < .cache/benchmark/sample.jsonl
 ```
 
-Use `python3 -m tmtasengine.refill --help` for same-map replacements when the server changes a saved time. Use `python3 -m tmtasengine.archive_check` for offline monitoring of new archive arrivals. Set an optional UTC `--follow-until` deadline to keep checking. Select a new results path when changing builds and supply `--seed-from` for trusted prior logs with the same packs. Tool and file hashes control reuse. A known server crash for identical server and replay bytes is excluded.
+Use `python3 -m tmtasengine.refill --help` for same-map replacements when the server changes a saved time. Use `python3 -m tmtasengine.archive_check` for offline monitoring of new archive arrivals. With a UTC `--follow-until` deadline the checker starts from the newest files and checks for arrivals every 30 seconds between validations. New arrivals take priority over the initial backlog. Use the [map watcher](tools/map_load/README.md#watch-new-downloads) alongside it for maps without replays. Select a new results path when changing builds and supply `--seed-from` for trusted prior logs with the same packs. Tool and file hashes control reuse. A known server crash for identical server and replay bytes is excluded.
 
 ```bash
 python3 -m tmtasengine.archive_check --data-dir "$archive" \

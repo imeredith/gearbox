@@ -8,6 +8,7 @@ import re
 import sqlite3
 import subprocess
 import time
+from collections import deque
 from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -305,6 +306,13 @@ def run(args):
             adapter.stop()
 
 
+def arrival_time(files, entry):
+    try:
+        return (files / f"{entry[2]}.Replay.Gbx").stat().st_mtime_ns
+    except OSError:
+        return 0  # check() records the missing input for retry.
+
+
 def follow(args, hashes, adapters):
     db_path = (args.data_dir / "archive.sqlite3").resolve()
     target = args.results.resolve()
@@ -328,37 +336,49 @@ def follow(args, hashes, adapters):
         seen = {
             rid for rid, row in previous.items() if completed(args.data_dir / "files", row)
         }
+        # Keep new arrivals ahead of the initial backlog without holding
+        # a database cursor during simulation. Each ID enters one queue once.
         version = None
+        backlog, arrivals = deque(), deque()
+        next_scan = 0
         while args.follow_until is None or time.time() < args.follow_until:
-            current = db.execute("PRAGMA data_version").fetchone()[0]
-            if version != current:
-                version = current
-                maps = db.execute("""
-                    SELECT map_id, uid, replay_ids FROM maps
-                    WHERE downloaded = 1 AND replay_count > 0
-                """).fetchall()
-                for mid, uid, ids in maps:
-                    for rid in json.loads(ids):
-                        if type(rid) is not int or rid <= 0:
-                            raise ValueError("Invalid archive replay ID")
-                        if rid in seen:
-                            continue
-                        if args.follow_until is not None and time.time() >= args.follow_until:
-                            return count
-                        row = check(
-                            args, hashes, mid, uid, rid, previous.get(rid, {}), seeds, crashes,
-                            adapters,
-                        )
-                        log.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
-                        log.flush()
-                        os.fsync(log.fileno())
-                        seen.add(rid)
-                        count += 1
-                        if count == args.limit:
-                            return count
+            if version is None or (args.follow_until is not None and time.time() >= next_scan):
+                current = db.execute("PRAGMA data_version").fetchone()[0]
+                if version != current:
+                    queue = backlog if version is None else arrivals
+                    version = current
+                    maps = db.execute("""
+                        SELECT map_id, uid, replay_ids FROM maps
+                        WHERE downloaded = 1 AND replay_count > 0
+                    """).fetchall()
+                    for mid, uid, ids in maps:
+                        for rid in json.loads(ids):
+                            if type(rid) is not int or rid <= 0:
+                                raise ValueError("Invalid archive replay ID")
+                            if rid not in seen:
+                                queue.append((mid, uid, rid))
+                                seen.add(rid)
+                    if queue is backlog and args.follow_until is not None:
+                        files = args.data_dir / "files"
+                        backlog = deque(sorted(backlog, key=lambda r: -arrival_time(files, r)))
+                next_scan = time.time() + 30
+            if arrivals or backlog:
+                if args.follow_until is not None and time.time() >= args.follow_until:
+                    break
+                mid, uid, rid = (arrivals or backlog).popleft()
+                row = check(
+                    args, hashes, mid, uid, rid, previous.get(rid, {}), seeds, crashes, adapters,
+                )
+                log.write(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+                log.flush()
+                os.fsync(log.fileno())
+                count += 1
+                if count == args.limit:
+                    return count
+                continue
             if args.follow_until is None:
                 break
-            time.sleep(max(0, min(30, args.follow_until - time.time())))
+            time.sleep(max(0, min(next_scan, args.follow_until) - time.time()))
     return count
 
 
