@@ -5,6 +5,7 @@ import json
 import time
 from contextlib import nullcontext
 from email.utils import parsedate_to_datetime
+from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import HTTPError, URLError
@@ -60,7 +61,8 @@ class Exchange:
                     try:
                         data = await asyncio.to_thread(_download, endpoint)
                         break
-                    except (URLError, TimeoutError) as exc:
+                    # A connection can fail after urlopen returned the headers.
+                    except (URLError, TimeoutError, ConnectionError, IncompleteRead) as exc:
                         delay = 0
                         if isinstance(exc, HTTPError):
                             if exc.code in (404, 410):

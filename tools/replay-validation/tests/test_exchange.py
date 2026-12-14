@@ -1,9 +1,10 @@
 import asyncio
 import io
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from urllib.error import HTTPError
 
 from tmtasengine import exchange
@@ -55,6 +56,39 @@ class ExchangeTests(unittest.IsolatedAsyncioTestCase):
                 ("recordgbx/2", 15),
             ],
         )
+
+    async def test_interrupted_reads_retry_before_caching(self):
+        client = exchange.Exchange(self.cache)
+        self.download.side_effect = [
+            ConnectionResetError(104, "Connection reset by peer"),
+            IncompleteRead(b"GBXpartial", 42),
+            b"GBXcomplete",
+        ]
+        with patch.object(exchange, "time") as clock, patch.object(exchange, "asyncio") as loop:
+            clock.monotonic.return_value = 1
+            loop.to_thread = asyncio.to_thread
+            delays = []
+
+            async def sleep(seconds):
+                self.assertFalse((self.cache / "2.Replay.Gbx").exists())
+                delays.append(seconds)
+                clock.monotonic.return_value += seconds
+
+            loop.sleep = sleep
+            path = await client.replay(2)
+        self.assertEqual(delays, [0, 2, 4])
+        self.assertEqual(path.read_bytes(), b"GBXcomplete")
+
+    async def test_interrupted_download_stops_after_three_attempts(self):
+        client = exchange.Exchange(self.cache)
+        self.download.side_effect = IncompleteRead(b"GBXpartial", 42)
+        with patch.object(exchange, "asyncio") as loop:
+            loop.to_thread = asyncio.to_thread
+            loop.sleep = AsyncMock()
+            with self.assertRaises(IncompleteRead):
+                await client.map(3)
+        self.assertEqual(self.download.call_count, 3)
+        self.assertFalse((self.cache / "3.Map.Gbx").exists())
 
     async def test_offline_never_refreshes_or_downloads(self):
         client = exchange.Exchange(self.cache, offline=True, refresh=True)

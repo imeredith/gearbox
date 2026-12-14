@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import time
 from contextlib import asynccontextmanager, closing, contextmanager
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError
 
@@ -269,7 +270,7 @@ def main():
                 )
             )
         print(json.dumps(status(args.data_dir)), flush=True)
-    except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
+    except (OSError, IncompleteRead, ValueError, RuntimeError, sqlite3.Error) as exc:
         parser.exit(1, f"Archive stopped: {exc}\n")
 
 
