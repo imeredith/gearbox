@@ -269,16 +269,18 @@ class ArchiveCheckTests(unittest.TestCase):
         self.assertTrue(row["regression"])
         self.assertEqual(row["disposition"], "adapter_error")
 
-    def test_one_vehicle_exclusion_cannot_prove_a_fix_or_regression(self):
+    def test_one_vehicle_exclusion_cannot_prove_a_fix_but_losing_an_exact_run_is_a_regression(self):
         self.add(1, 3)
         self.add(2, 4)
         unsupported = RuntimeError("unsupported session car CanyonCar")
         self.sim.side_effect = [unsupported, self.valid, self.valid, unsupported]
         self.assertEqual(worker.run(self.args), 2)
         self.assertEqual(self.server.call_count, 2)
-        for row in self.rows():
+        rows = self.rows()
+        self.assertEqual([row["regression"] for row in rows], [False, True])
+        for row in rows:
             self.assertEqual(row["disposition"], "unsupported_vehicle")
-            self.assertFalse(row["regression"] or row["qualifies"])
+            self.assertFalse(row["qualifies"])
 
     def test_server_crash_is_terminal_for_same_server_and_replay(self):
         self.add(1, 242563)

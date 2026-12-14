@@ -60,7 +60,7 @@ class QualificationTests(unittest.TestCase):
                 self.assertEqual(failed["data"], {"error": "adapter_error"})
                 self.assertEqual(passed["data"], self.result)
 
-    def test_unofficial_vehicle_is_neither_proof_nor_regression(self):
+    def test_unofficial_vehicle_is_no_proof_but_cannot_hide_a_lost_exact_run(self):
         unsupported = RuntimeError("Error: prepare world\n\nCaused by:\n    unsupported session car LagoonCar")
         self.simulate.side_effect = [unsupported, self.result, self.result, unsupported]
         self.run_check()
@@ -69,12 +69,15 @@ class QualificationTests(unittest.TestCase):
         self.run_check()
         after = list(map(json.loads, self.output.read_text().splitlines()))
         report = pr_summary.compare(self.rows, before, after)
-        for item in report:
-            self.assertFalse(item["qualifies"] or item["regression"])
-            self.assertEqual(item["reason"], "Out-of-scope vehicle")
+        fixed, lost = sorted(report, key=lambda item: -item["id"])
+        self.assertFalse(fixed["qualifies"] or fixed["regression"])
+        self.assertEqual(fixed["reason"], "Out-of-scope vehicle")
+        self.assertEqual((lost["qualifies"], lost["regression"]), (False, True))
         text = pr_summary.render(report)
-        self.assertIn("Out-of-scope vehicle", text)
-        self.assertIn("Exact matches with the server: 0 → 0", text)
+        self.assertIn("Out-of-scope vehicle replay IDs excluded from comparison\n\n2\n", text)
+        self.assertIn("Regressions: **1** (1)", text)
+        self.assertIn("exact → out-of-scope vehicle", text)
+        self.assertIn("Exact matches with the server: 1 → 0", text)
         self.assertNotIn("LagoonCar", text)
 
     def test_baseline_exclusions_survive_redaction(self):

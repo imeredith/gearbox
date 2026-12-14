@@ -58,7 +58,8 @@ def error_kind(message, *, server=False):
     if "map uid mismatch" in detail:
         return "identity"
     if any(k in detail for k in (
-        "ambiguous driver", "decode replay", "decode controls", "missing embedded map"
+        "ambiguous driver", "decode replay", "decode controls", "missing embedded map",
+        "replay has no embedded map",
     )):
         return "replay_error"
     if server or any(k in detail for k in ("timed out", "open game packs", "gearbox exit -")):
@@ -97,14 +98,22 @@ def verdict(row):
     return "mismatch"
 
 
-def regression(server, baseline, candidate, before, after):
-    """Detect lost agreement, including the counts a server can report on a DNF."""
+def regression(server, baseline, candidate):
+    """Detect lost agreement, including the counts a server can report on a DNF.
+
+    Runs are judged by the map and time the server read from the file, so a
+    conflicting listing cannot hide a loss.
+    """
+    row = {"mapUid": server.get("mapUid"), "declaredMs": server.get("declaredMs"), "server": server}
+    before, after = (verdict({**row, "gearbox": run}) for run in (baseline, candidate))
+    # The car name comes from the parsed map, so a reader bug can invent an
+    # unofficial one. Agreement with a server finish outweighs that diagnostic.
+    if before == "exact":
+        return after != "exact"
     if "unsupported_vehicle" in (before, after):
         return False
     if "error" in candidate and "error" not in baseline:
         return True
-    if before == "exact":
-        return after != "exact"
     if before != "neither_finished":
         return False
     return after != before or any(

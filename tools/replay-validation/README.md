@@ -39,6 +39,8 @@ python3 -m tmtasengine.pr_summary "$ref" .cache/before.jsonl .cache/after.jsonl 
 
 The summary lists every replay ID. Exit 0 requires at least one qualifying gain and no regressions across the downloaded valid replays. Exit 1 means the comparison ran but missed the threshold or lost a previous result. Exit 2 signals an invalid comparison. Use `--minimum 0` to inspect partial evidence. Verify that the source recordings are untouched and that the base failure is reproducible. A gain needs an accepted server finish at the recorded time, matching map and driver, and exact finish milliseconds, checkpoint count and respawn count after the change. Shared non-finishes and edited probes never qualify. Inspect saved splits and the trajectory separately. A finish match can conceal a different route.
 
+A listing conflict prevents a replay from qualifying as a gain. The regression check still compares it against the embedded map and time identified by the server. An unsupported vehicle diagnostic on a previously exact run also flags a regression. When the finish and counts still agree, the report calls out changes to saved split agreement for investigation.
+
 ### Load the packs once for a large comparison
 
 `qualify` starts the adapter once per replay, and each start loads the packs and block catalog again. For the same comparison with one load, use `tmtasengine.batch` with the same inputs. It writes the same format for `pr_summary`.

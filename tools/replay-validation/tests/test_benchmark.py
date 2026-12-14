@@ -38,6 +38,13 @@ class BenchmarkTests(unittest.TestCase):
         self.assertEqual(error_kind("failed parsing unsupported session car BayCar"), "adapter_error")
         self.assertEqual(error_kind("unsupported session car BayCar", server=True), "transient")
 
+    def test_missing_embedded_map_is_a_replay_error_in_both_playback_apis(self):
+        for cause in ("missing embedded map", "replay has no embedded map"):
+            with self.subTest(cause=cause):
+                message = f"Error: decode embedded map\n\nCaused by:\n    {cause}"
+                self.assertEqual(error_kind(message), "replay_error")
+        self.assertEqual(error_kind("Error: decode embedded map\n\nCaused by:\n    bad chunk"), "adapter_error")
+
     def test_counts_required(self):
         for field in ["respawns", "checkpoints"]:
             with self.subTest(field=field):

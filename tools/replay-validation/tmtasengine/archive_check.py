@@ -237,9 +237,8 @@ def check(args, hashes, mid, uid, rid, previous, seeds, crashes):
             row[name] = measure(name, getattr(args, name), args.packs, replay, hashes[name + "Sha256"])
     row["disposition"] = classify(row)
     if not row["retry"] and row["disposition"] != "server_error":
-        before, after = row["baselineVerdict"], row["candidateVerdict"]
         row["regression"] = benchmark.regression(
-            row["server"], row["baseline"], row["candidate"], before, after
+            row["server"], row["baseline"], row["candidate"]
         )
     return row
 

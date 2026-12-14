@@ -92,6 +92,37 @@ class SummaryTests(unittest.TestCase):
         unknown = run(None, status="dnf", checkpoints=None, respawns=None)
         self.assertFalse(self.one(unknown, run(None), run(None, checkpoints=1))["regression"])
 
+    def test_conflicting_listing_cannot_qualify_or_hide_a_regression(self):
+        server = run(mapUid="old")
+        for after, lost in (
+            (run(mapUid="old"), False),
+            (run(1001, mapUid="old"), True),
+            (run(None, mapUid="old"), True),
+            (run(), True),
+            (ERROR, True),
+        ):
+            with self.subTest(after=after):
+                item = self.one(server, run(mapUid="old"), after)
+                self.assertEqual((item["qualifies"], item["regression"]), (False, lost))
+        item = self.one(server, run(1001, mapUid="old"), run(mapUid="old"))
+        self.assertFalse(item["qualifies"] or item["regression"])
+
+    def test_split_changes_in_exact_runs_are_diagnostics(self):
+        good = run(splits=[400, 1000], declaredSplits=[400, 1000])
+        bad = run(splits=[417, 1000], declaredSplits=[400, 1000])
+        worse = run(splits=[450, 1000], declaredSplits=[400, 1000])
+        for before, after, text in (
+            (good, bad, "splits no longer match the recording"),
+            (bad, good, "splits now match the recording"),
+            (bad, worse, "splits changed"),
+        ):
+            with self.subTest(text=text):
+                item = self.one(run(), before, after)
+                self.assertFalse(item["qualifies"] or item["regression"])
+                self.assertEqual(item["reason"], f"Already exact, {text}")
+                self.assertIn(text, render([item]))
+        self.assertEqual(self.one(run(), good, good)["reason"], "Already exact")
+
     def test_markdown_has_every_id_and_no_raw_errors(self):
         data = logs((run(), ERROR, run()), (run(), run(), run()), (run(), run(), ERROR))
         text = render(compare(*data))

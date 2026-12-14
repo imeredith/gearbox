@@ -74,6 +74,17 @@ def _exclusion(server):
     return None
 
 
+def _split_change(baseline, candidate):
+    matched = [
+        run.get("splits") is not None and run.get("splits") == run.get("declaredSplits")
+        for run in (baseline, candidate)
+    ]
+    return {
+        (True, False): "splits no longer match the recording",
+        (False, True): "splits now match the recording",
+    }.get(tuple(matched), "splits changed")
+
+
 def compare(results, baseline, candidate):
     """Check that the three logs are comparable and classify every replay."""
     results = _index(results, "replayId", "results")
@@ -136,9 +147,9 @@ def compare(results, baseline, candidate):
             item["baseline"].get(k) != item["candidate"].get(k)
             for k in (*COUNTS, "splits", "mapUid", "declaredMs")
         )
-        item["regression"] = regression(server, item["baseline"], item["candidate"], before, after)
+        item["regression"] = regression(server, item["baseline"], item["candidate"])
         item["reason"] = _exclusion(server)
-        item["outOfScope"] = "unsupported_vehicle" in (before, after)
+        item["outOfScope"] = "unsupported_vehicle" in (before, after) and not item["regression"]
         if item["outOfScope"]:
             item["reason"] = "Out-of-scope vehicle"
         if item["reason"] is None and "error" in item["baseline"]:
@@ -153,6 +164,9 @@ def compare(results, baseline, candidate):
             item["reason"] = "Candidate not exact"
         elif item["reason"] is None and not item["qualifies"]:
             item["reason"] = "Already exact" if before == "exact" else "Baseline map or run differs"
+            # The server reports no splits, so this is a diagnostic and not a regression.
+            if before == "exact" and item["changed"]:
+                item["reason"] += f", {_split_change(item['baseline'], item['candidate'])}"
         report.append(item)
     if len(servers) != 1:
         raise ValueError(f"results: expected one server build, found {len(servers)}")
