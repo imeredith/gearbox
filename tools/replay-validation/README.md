@@ -149,6 +149,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | --- | --- |
 | Does a map prepare and open, even without replays? | [Incremental map loader](tools/map_load/) |
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
+| Do deformed crystal items have the server's collision meshes? | [Crystal mesh comparison](tools/crystal_mesh/) |
 | Did the route or a split change? | [Trajectory comparison](tools/trajectory/) |
 | Which recordings does a moving obstacle change reach? | [Moving obstacle survey](tools/obstacle_drift/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
