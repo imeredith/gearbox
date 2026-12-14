@@ -1,0 +1,176 @@
+diff --git a/packages/run/src/record.rs b/packages/run/src/record.rs
+index 27d1f81..7d50536 100644
+--- a/packages/run/src/record.rs
++++ b/packages/run/src/record.rs
+@@ -154,7 +154,7 @@ impl Record {
+         self.open_target(map, packs, PlaybackTarget::Client)
+     }
+ 
+-    /// Use the dedicated server's clone rotations with the host GNU math library.
++    /// Use the dedicated server's obstacle bodies and GNU math for clone rotations.
+     /// Pass the replay's `embedded_map()` to include its author tracks.
+     #[cfg(all(target_os = "linux", target_env = "gnu"))]
+     pub fn open_for_validation(&self, map: &Map, packs: &PackSet) -> Result<Session> {
+@@ -163,8 +163,8 @@ impl Record {
+ 
+     fn open_target(&self, map: &Map, packs: &PackSet, target: PlaybackTarget) -> Result<Session> {
+         let options = OpenOptions { t0: self.run.t0, seed: self.run.seed, car: None };
+-        let target = self.uses_author_clones().then_some(target);
+-        gearbox_world::Prepared::new(map, packs)?.open_with_clone_target(options, target)
++        let clones = self.uses_author_clones().then_some(target);
++        gearbox_world::Prepared::new_for_target(map, packs, target)?.open_with_clone_target(options, clones)
+     }
+ 
+     pub fn drive(&self, map: &Map, packs: &PackSet) -> Result<Driven> {
+diff --git a/packages/run/tests/records.rs b/packages/run/tests/records.rs
+index 4fdf3d3..85cb61a 100644
+--- a/packages/run/tests/records.rs
++++ b/packages/run/tests/records.rs
+@@ -180,3 +180,43 @@ fn applied_controls_advance_a_restored_session_without_a_second_steer_limit() {
+     assert_eq!(session.vehicle, replay.vehicle);
+     assert_eq!(session.body(), replay.body());
+ }
++
++#[cfg(all(target_os = "linux", target_env = "gnu"))]
++#[test]
++#[ignore = "requires GBX_TEST_DATA/233624.Replay.Gbx and local game packs"]
++fn skinned_turnstile_uses_the_original_body_for_validation() {
++    use gearbox_engine::Vec3;
++
++    let replay = Replay::parse(&std::fs::read(data().join("233624.Replay.Gbx")).unwrap()).unwrap();
++    let map = replay.embedded_map().unwrap();
++    let record = Record::from_replay(&replay).unwrap();
++    let packs = packs();
++    let mut client = record.open(&map, &packs).unwrap();
++    let mut server = record.open_for_validation(&map, &packs).unwrap();
++    let center = |session: &gearbox_engine::Session| {
++        let turnstile = session
++            .dyna
++            .constraints
++            .iter()
++            .find(|row| row.placement.pos == Vec3::new(653.0, 10.0, 1305.0))
++            .expect("4 m triple turnstile");
++        session.dyna.body(turnstile.body).model.center()
++    };
++    assert_eq!(center(&client), Vec3::ZERO);
++    assert_eq!(center(&server), Vec3::new(0.79649997, 2.0, 0.0016841888));
++
++    for tick in 0..record.run.controls.len() {
++        assert!(record.step(&mut client, tick));
++        assert!(record.step(&mut server, tick));
++        if server.race_ms() == 92_920 {
++            assert_eq!(client.body(), server.body());
++            assert_eq!(server.body().vel.x, -17.89494);
++        }
++        if server.race_ms() == 92_930 {
++            assert_eq!(client.body().vel.x, -12.024519);
++            assert_eq!(server.body().vel, Vec3::new(-11.961007, 0.15081868, 24.87465));
++            return;
++        }
++    }
++    panic!("record ended before the turnstile");
++}
+diff --git a/packages/world/src/bodies/decode.rs b/packages/world/src/bodies/decode.rs
+index 163f0df..880b59b 100644
+--- a/packages/world/src/bodies/decode.rs
++++ b/packages/world/src/bodies/decode.rs
+@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
+ use gearbox_engine::{
+     Iso,
+     dyna::{DynaModel, KinematicModel},
++    ghost::PlaybackTarget,
+ };
+ use gearbox_packs::{
+     assets::{BlockLookup, Loc, ModifierRef, Role},
+@@ -18,6 +19,7 @@ use std::{
+ const KINEMATIC_PARAMS: u32 = 0x2f0b_6000;
+ 
+ pub(super) struct Decoder<'a> {
++    target: PlaybackTarget,
+     archives: Archives<'a>,
+     animation_ids: HashMap<String, u32>,
+     models: HashMap<(String, u32, bool), DynaModel>,
+@@ -49,8 +51,13 @@ impl Placement<'_> {
+ }
+ 
+ impl<'a> Decoder<'a> {
+-    pub fn new(map: &gearbox_gbx::Map, packs: &'a gearbox_packs::packs::PackSet) -> Self {
++    pub fn new(
++        map: &gearbox_gbx::Map,
++        packs: &'a gearbox_packs::packs::PackSet,
++        target: PlaybackTarget,
++    ) -> Self {
+         Self {
++            target,
+             archives: Archives::new(map, packs),
+             animation_ids: HashMap::new(),
+             models: HashMap::new(),
+@@ -220,7 +227,9 @@ impl<'a> Decoder<'a> {
+                 self.animation(&animation_path, &raw.ents[constraint], skin.as_deref())
+             })
+             .transpose()?;
+-        let cloned = if let Some(skin) = skin {
++        // Only the client clones a body for a visual material override. The server
++        // keeps the original mass and center even when the skin replaces the motion.
++        let cloned = if let Some(skin) = skin.filter(|_| self.target == PlaybackTarget::Client) {
+             let materials = self.archives.visual_materials(path, &self.assets[path].mesh)?;
+             materials.iter().any(|path| skin.materials.contains(&normalize(path)))
+         } else {
+diff --git a/packages/world/src/bodies/mod.rs b/packages/world/src/bodies/mod.rs
+index 29744d5..c8663ad 100644
+--- a/packages/world/src/bodies/mod.rs
++++ b/packages/world/src/bodies/mod.rs
+@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
+ use gearbox_engine::{
+     Iso,
+     dyna::{Dyna, DynaModel, KinematicModel},
++    ghost::PlaybackTarget,
+     race::GateRecord,
+ };
+ 
+@@ -30,8 +31,16 @@ pub struct Built {
+ }
+ 
+ pub fn build(map: &gearbox_gbx::Map, assets: &MapAssets<'_>) -> Result<Built> {
++    build_for(map, assets, PlaybackTarget::Client)
++}
++
++pub(crate) fn build_for(
++    map: &gearbox_gbx::Map,
++    assets: &MapAssets<'_>,
++    target: PlaybackTarget,
++) -> Result<Built> {
+     let (mut source, items) = statics::build::static_items(map, assets)?;
+-    let mut decoder = decode::Decoder::new(map, assets.packs);
++    let mut decoder = decode::Decoder::new(map, assets.packs, target);
+     decoder.traverse(map, &mut source, &items).context("building map animations")?;
+     let selection = Selection { omitted_items: decoder.omitted };
+     let effects = std::mem::take(&mut source.gameplay);
+diff --git a/packages/world/src/session.rs b/packages/world/src/session.rs
+index 1d1b6dd..825ffad 100644
+--- a/packages/world/src/session.rs
++++ b/packages/world/src/session.rs
+@@ -48,13 +48,22 @@ pub struct Prepared<'a> {
+ 
+ impl<'a> Prepared<'a> {
+     pub fn new(map: &'a gearbox_gbx::Map, packs: &'a PackSet) -> Result<Self> {
++        Self::new_for_target(map, packs, PlaybackTarget::Client)
++    }
++
++    /// Prepare the target's obstacle bodies even for recordings without author clones.
++    pub fn new_for_target(
++        map: &'a gearbox_gbx::Map,
++        packs: &'a PackSet,
++        target: PlaybackTarget,
++    ) -> Result<Self> {
+         let assets = MapAssets::from_packs(packs, &gearbox_packs::catalog::PAKS, map)?;
+         Ok(Self {
+             map,
+             packs,
+             layout: gameplay::layout(map, &assets)?,
+             water: crate::water::build(map, &assets)?,
+-            bodies: bodies::build(map, &assets)?,
++            bodies: bodies::build_for(map, &assets, target)?,
+         })
+     }
+ 

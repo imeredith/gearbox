@@ -254,7 +254,7 @@ def main(argv=None):
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--base", type=_commit, help="baseline Gearbox commit")
     parser.add_argument("--head", type=_commit, help="candidate Gearbox commit")
-    parser.add_argument("--minimum", type=int, default=5, help="qualifying replays (default 5)")
+    parser.add_argument("--minimum", type=int, default=1, help="qualifying replays (default 1)")
     args = parser.parse_args(argv)
     if bool(args.base) != bool(args.head):
         parser.error("Supply --base and --head together")

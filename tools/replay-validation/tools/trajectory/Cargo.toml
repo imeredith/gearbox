@@ -1,0 +1,15 @@
+[package]
+name = "replay-trajectory"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+serde_json = "1"
+gearbox-run = { path = "../../../../packages/run" }
+gearbox-gbx = { path = "../../../../packages/gbx" }
+gearbox-packs = { path = "../../../../packages/packs" }
+anyhow = "1"
+
+[workspace]

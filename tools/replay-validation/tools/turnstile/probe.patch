@@ -1,0 +1,73 @@
+diff --git i/packages/engine/src/dyna/mod.rs w/packages/engine/src/dyna/mod.rs
+index 809f2f9..ba9c78e 100644
+--- i/packages/engine/src/dyna/mod.rs
++++ w/packages/engine/src/dyna/mod.rs
+@@ -89,6 +89,13 @@ impl Dyna {
+                 collision.set_placement(item, body.state.pose());
+             }
+         }
++        TRACE.store(t == 92_920_000_000, std::sync::atomic::Ordering::Relaxed);
++        if matches!(t, 92_920_000_000 | 92_930_000_000) {
++            let s = &self.bodies.last().unwrap().state;
++            eprintln!("{} {} {:?}", t, self.bodies.len(), s.rot.to_array().into_iter().chain(s.pos.to_array())
++                .chain(s.quat.to_array()).chain(s.vel.to_array()).chain(s.ang_vel.to_array())
++                .map(f32::to_bits).collect::<Vec<_>>());
++        }
+     }
+
+     pub fn update(&mut self, tick: Tick, collision: &mut impl Collision) {
+@@ -127,3 +134,5 @@ impl Dyna {
+         }
+     }
+ }
++
++static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+diff --git i/packages/engine/src/dyna/solver/contacts.rs w/packages/engine/src/dyna/solver/contacts.rs
+index 084a7a9..cd03bec 100644
+--- i/packages/engine/src/dyna/solver/contacts.rs
++++ w/packages/engine/src/dyna/solver/contacts.rs
+@@ -44,6 +44,7 @@ pub fn solve_contacts(bodies: &mut [Body], rows: &mut [ContactRow]) -> f32 {
+         let change = acc - row.impulse;
+         let d = Vec3::new(n.x * change, n.y * change, n.z * change);
+         state.vel.x += k.inverse_mass * d.x;
++        if super::super::TRACE.load(std::sync::atomic::Ordering::Relaxed) { eprintln!("vx {}", state.vel.x); }
+         state.vel.y += d.y * k.inverse_mass;
+         state.vel.z += d.z * k.inverse_mass;
+         state.ang_vel.x += (d.z * r.y - d.y * r.z) * k.diagonal.x;
+diff --git i/packages/engine/src/dyna/solver/mod.rs w/packages/engine/src/dyna/solver/mod.rs
+index 204300c..848990e 100644
+--- i/packages/engine/src/dyna/solver/mod.rs
++++ w/packages/engine/src/dyna/solver/mod.rs
+@@ -319,6 +319,8 @@ impl Dyna {
+         assert!(weights.len() >= contacts.len());
+         let slot = self.handles.slot(handle) as usize;
+         let saved = self.bodies[slot].inertia.clone();
++        let trace = super::TRACE.load(std::sync::atomic::Ordering::Relaxed);
++        if trace { eprintln!("entry {:?} {contacts:?} {weights:?}", self.bodies[slot].state); }
+         self.bodies[slot].place_at_center(false);
+         let mut max = weights[0];
+         for &w in &weights[1..] {
+@@ -339,10 +341,12 @@ impl Dyna {
+             let r = velocity - other;
+             let n = contact.normal;
+             let vn = r.dot_yxz(n);
++            if trace { eprintln!("vn {vn}"); }
+             if vn > 0.0 {
+                 continue;
+             }
+             let on = other.dot_yxz(n);
++            if trace { eprintln!("other {:?} {other:?} {vn} {on}", contact.other.map(|h| self.body(h).model.center())); }
+             rows.push(ContactRow {
+                 body: slot as u32,
+                 point: contact.point,
+@@ -353,8 +357,10 @@ impl Dyna {
+             });
+         }
+         let mut residual = 0.0;
++        if trace { eprintln!("rows {rows:?}"); }
+         for _ in 0..4 {
+             residual = solve_contacts(&mut self.bodies, &mut rows);
++            if trace { eprintln!("pass {:?} {:?}", self.bodies[slot].state.vel, self.bodies[slot].state.ang_vel); }
+             if SOLVER_EPSILON > residual.abs() {
+                 break;
+             }
