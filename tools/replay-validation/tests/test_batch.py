@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from tmtasengine import batch, benchmark, qualify, reference
@@ -194,12 +196,26 @@ class BatchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.cli({1: "die"})
         self.assertEqual(output.read_text(), "prior")
-        with patch.object(batch, "TIMEOUT", 1), self.assertRaises(SystemExit):
+        os.mkfifo(self.root / "child")
+        started = os.open(self.root / "child", os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, started)
+        children = []
+
+        def expire(*args):
+            # Let the timeout start only once the replay's own process is running.
+            self.assertTrue(select.select([started], [], [], 30)[0], "the replay did not start")
+            children.append(os.pidfd_open(int(os.read(started, 32))))
+            self.addCleanup(os.close, children[0])
+            return select.select(*args)
+
+        with patch.object(batch, "TIMEOUT", 1), patch.object(
+            batch, "select", SimpleNamespace(select=expire)
+        ), self.assertRaises(SystemExit):
             self.cli({1: "hang"})
         self.assertEqual(output.read_text(), "prior")
-        # The replay's own process must not outlive the run.
-        stat = Path("/proc", (self.root / "child").read_text(), "stat")
-        self.assertTrue(not stat.exists() or stat.read_text().split()[2] == "Z")
+        # The replay's own process must not outlive the run. Its pidfd is readable once it has
+        # exited, which can be shortly after SIGKILL is sent. Unkilled, it would sleep for 60 s.
+        self.assertTrue(select.select(children, [], [], 30)[0], "the replay outlived the run")
 
 
 @unittest.skipUnless(os.getenv("TM_TEST_BUILD"), "set TM_TEST_BUILD=1 to compile the fork loop")
