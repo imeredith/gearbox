@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! List candidate maps by placed item model. No packs or simulation required.
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use gearbox_gbx::{Map, Replay};
 use serde_json::json;
 use std::{collections::BTreeMap, env, fs, path::Path};
@@ -17,7 +17,7 @@ fn scan(path: &Path) -> Result<()> {
         Map::parse(&fs::read(path)?)?
     } else if name.ends_with(".replay.gbx") {
         let replay = Replay::parse(&fs::read(path)?)?;
-        Map::parse(replay.map_gbx.as_deref().context("missing embedded map")?)?
+        replay.embedded_map()?
     } else {
         return Ok(());
     };
