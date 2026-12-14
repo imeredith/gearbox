@@ -501,6 +501,7 @@ fn apply(
             !(slots.unknown && mesh.split),
             "crystal deformation vertex on edge after a modifier with unknown vertex order"
         );
+        ensure!(!mesh.polygon, "crystal deformation rebuilds a face with more than four corners");
         match mesh.untouched() {
             Some(edges) if !slots.unknown => stored = Some((mesh.slots.clone(), edges)),
             _ => slots.unknown = true,
@@ -1567,6 +1568,26 @@ mod tests {
         // Newest vertices come first, so vertex 4 survives the weld with 0.
         assert_eq!(faces, [(vec![4, 6, 5], 5), (vec![1, 2, 5], 3), (vec![2, 3, 4, 5], 3)]);
         assert!(faces.iter().zip(&uvs).all(|((face, _), uv)| face.len() == uv.len()));
+    }
+
+    #[test]
+    fn rebuilt_faces_have_at_most_four_corners() {
+        let positions = [
+            [0., 0., 0.],
+            [0., 2., 0.],
+            [-1., 2., 0.],
+            [-2., 1., 0.],
+            [-1., 0., 0.],
+            [0., 1., 0.],
+            [1., 0., 0.],
+            [1., 1., 0.],
+        ];
+        for (face, polygon) in [(vec![0, 1, 2, 4], false), (vec![0, 1, 2, 3, 4], true)] {
+            let mut mesh = mesh(&positions, &[(face, 0), (vec![5, 6, 7], 0)], &[0, 0]);
+            clean_group(&mut mesh, 0).unwrap();
+            assert!(mesh.split);
+            assert_eq!(mesh.polygon, polygon);
+        }
     }
 
     #[test]

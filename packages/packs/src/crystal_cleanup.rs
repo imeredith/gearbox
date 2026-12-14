@@ -141,6 +141,9 @@ pub(crate) struct Mesh {
     pub removed: Vec<bool>,
     /// A face was rebuilt around an inserted vertex.
     pub split: bool,
+    /// A face with more than four corners was split or collapsed. The loader's
+    /// rule for those is not known.
+    pub polygon: bool,
     /// Set before the first weld.
     pub slots: Vec<u32>,
     face_edges: Vec<Vec<usize>>,
@@ -171,6 +174,7 @@ impl Mesh {
             unsorted: Vec::new(),
             faces,
             split: false,
+            polygon: false,
             slots: Vec::new(),
         };
         for f in 0..mesh.faces.len() {
@@ -367,6 +371,7 @@ impl Mesh {
     // A quad with two equal corners becomes a triangle. If the corners were
     // neighbors, the edge between them is empty and is removed with its faces.
     fn collapse_quad(&mut self, f: usize, keep: u32) {
+        self.polygon |= self.faces[f].0.len() > 4;
         let corner = self.faces[f].0.iter().position(|&v| v == keep).unwrap_or_default();
         self.faces[f].0.remove(corner);
         self.uvs[f].remove(corner);
@@ -482,6 +487,7 @@ impl Mesh {
         while let Some(&f) = self.edges[e].faces.first() {
             let (face, material) = self.faces[f].clone();
             let n = face.len();
+            self.polygon |= n > 4;
             let start = (0..n)
                 .find(|&i| {
                     let side = [face[i], face[(i + 1) % n]];
