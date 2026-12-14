@@ -66,6 +66,52 @@ python3 -m tmtasengine.archive_check --data-dir "$archive" \
   --server "$TM_SERVER" --results .cache/archive-check.jsonl
 ```
 
+## Inventory originals and extend a reference
+
+Find which replay files already have trusted server results and which still need one. This reads local files only. It hashes the server executable but never starts it, and leaves every input unchanged, so an archive worker can keep running.
+
+```bash
+python3 -m tmtasengine.inventory \
+  --server "$TM_SERVER" --server-sha256 EXPECTED_SHA256 \
+  --reference /path/to/server.jsonl --originals /path/to/reference-replays \
+  --archive "$archive" \
+  --sample .cache/benchmark/sample.jsonl .cache/benchmark \
+  --results .cache/benchmark/results.jsonl --results .cache/archive-check.jsonl \
+  --output .cache/inventory
+```
+
+Every input option except the server pair is repeatable. Use `--server-sha256` alone when the executable isn't available. `--originals` takes untouched `ID.Replay.Gbx` files or folders and matches them with TMX listings cached in the same folder or given by another input. Include the originals of every reference row. Supply only results made with the same packs, since the logs don't record them, and never a folder holding edited replays. Choose a new output folder for each run.
+
+| Output | Contents |
+| --- | --- |
+| `reference.jsonl` | Pinned rows unchanged, then new rows with a result from this server. Ready for `qualify --reference`. |
+| `unresolved.jsonl` | Files with a clean identity and no result, as a sample manifest for `benchmark`. |
+| `inventory.jsonl` | One row per distinct file, with its disposition, issues, duplicate IDs and inputs. |
+| `replays/` | Local links to the files in the first two lists, for `--replays` and `--cache`. |
+| `summary.json` | Counts, missing files and digests of the JSONL inputs and outputs. |
+
+Files are matched by SHA-256, and a duplicate upload appears once. An unpinned file with any of these issues is `excluded` from both lists.
+
+| Issue | Meaning |
+| --- | --- |
+| `unlisted`, `conflicting_listing` | No TMX map and time, or more than one |
+| `map_uid`, `saved_time` | The replay header disagrees with the listing |
+| `server_identity` | The server read another map or time |
+| `conflicting_files` | One replay ID has different bytes in two places |
+| `conflicting_verdicts` | Logs disagree about the same bytes |
+| `vehicle` | The header names a car outside Stadium, Snow, Rally and Desert |
+| `server_error` | This server crashed on these bytes. Don't retry it |
+| `unattributed_server_error` | A server crashed, but the log doesn't identify the build |
+
+Pinned rows stay in the union even with an issue, which the inventory reports. The union also keeps non-finishes, rejections and changed times as regression controls, so it is not a list of qualifying runs. Pinned error text is copied as is, so check it before sharing the union. The header doesn't show extra ghosts, input streams or car switches. The adapter and `pr_summary` check those and the qualifying rules later.
+
+To check the unresolved files later, run the server through `benchmark` and pass its log back with `--results`.
+
+```bash
+python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
+  --results .cache/new-results.jsonl < .cache/inventory/unresolved.jsonl
+```
+
 ## Diagnose a difference
 
 | Question | Tool |
