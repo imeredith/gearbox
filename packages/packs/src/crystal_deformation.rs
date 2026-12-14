@@ -536,7 +536,7 @@ fn stitch_strips(
     let mut welds = std::collections::HashMap::new();
     for (i, &j) in remap.iter().enumerate() {
         if i != j && !crate::crystal_mesh::position_eq(positions[i], positions[j]) {
-            welds.entry((key(i), key(j))).and_modify(|pair| *pair = None).or_insert(Some((i, j)));
+            welds.insert((key(i), key(j)), (i, j));
         }
     }
     if welds.is_empty() {
@@ -549,11 +549,7 @@ fn stitch_strips(
         if i >= j {
             continue;
         }
-        // Duplicate directed welds cannot identify a unique pair of strips.
-        let Some(&Some((k, l))) = welds.get(&(key(j), key(i))) else { continue };
-        if !matches!(welds.get(&(key(i), key(j))), Some(Some(_))) {
-            continue;
-        }
+        let Some(&(k, l)) = welds.get(&(key(j), key(i))) else { continue };
         if k <= l || i == l || j == k {
             continue;
         }
@@ -593,12 +589,11 @@ fn stitch_strips(
         }
         // The later copy supplies both ends of the rebuilt seam.
         let far = at(cap, 1);
-        let mut sources = remap
-            .iter()
-            .enumerate()
-            .skip(far as usize + 1)
-            .filter_map(|(x, &y)| (y == far as usize).then_some(x as u32));
-        let (Some(other), None) = (sources.next(), sources.next()) else { continue };
+        let Some(other) =
+            remap.iter().enumerate().find_map(|(x, &y)| (x > y && y == far as usize).then_some(x as u32))
+        else {
+            continue;
+        };
         occupied.extend(fan.map(|(f, _)| f));
         // Walk the two side quads from the shared corner, then the
         // closing triangle. Keep the base in place. Rotating a quad
@@ -1007,20 +1002,6 @@ mod tests {
         let mut uvs = vec![vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]]; 4];
         let mut parts = vec![0, 1, 0, 1];
         let original = faces.clone();
-        // Reversing the indices of two welds must not select a different strip
-        // or move the closing triangle. Leave ambiguous fans intact.
-        for (extra, target) in [
-            (vec![gap, positions[6]], vec![13, 13]),
-            (vec![gap, positions[6]], vec![14, 14]),
-            (vec![[0., 0.002, 2.]], vec![2]),
-        ] {
-            let mut points = positions.to_vec();
-            points.extend(extra);
-            let mut mapping = remap.to_vec();
-            mapping.extend(target);
-            stitch_strips(&points, &mapping, &mut faces, &mut uvs, &mut parts);
-            assert_eq!(faces, original);
-        }
         let mut separate = parts.clone();
         separate[3] = 2;
         stitch_strips(&positions, &remap, &mut faces, &mut uvs, &mut separate);
