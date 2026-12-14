@@ -1,0 +1,55 @@
+import io
+import json
+import unittest
+
+from tmtasengine import archive_alerts as alerts
+
+
+class ArchiveAlerts(unittest.TestCase):
+    def kinds(self, **changes):
+        row = dict(mapId=1, replayId=2, regression=False, qualifies=False, retry=False,
+                   disposition="exact", candidateVerdict="exact",
+                   candidate={"declaredSplits": [12, 30], "splits": [12, 30]})
+        return [f["kind"] for f in alerts.findings({**row, **changes})]
+
+    def test_gain_with_baseline_error_and_recorded_split_difference(self):
+        self.assertEqual(self.kinds(), [])
+        self.assertEqual(self.kinds(disposition="adapter_error", qualifies=True,
+                                    candidate={"declaredSplits": [12, 30], "splits": [13, 30]}),
+                         ["gain", "split_difference"])
+        self.assertEqual(self.kinds(candidate={}), ["missing_splits"])
+
+    def test_controls_and_errors(self):
+        for state in ("dnf", "rejected", "server_time_mismatch", "unsupported_vehicle"):
+            self.assertEqual(self.kinds(disposition=state, candidate={}), [])
+            self.assertEqual(self.kinds(disposition=state, regression=True), ["regression"])
+        self.assertEqual(self.kinds(disposition="adapter_error", candidateVerdict="error"),
+                         ["adapter_error"])
+        self.assertEqual(self.kinds(disposition="metadata_error", retry=True), ["metadata_error"])
+        self.assertEqual(self.kinds(disposition="mismatch", candidateVerdict="no_gearbox_finish"),
+                         ["mismatch"])
+
+    def test_map_stages(self):
+        for stage in ("ok", "skipped"):
+            self.assertEqual(list(alerts.findings({"stage": stage})), [])
+        for stage in ("uid_mismatch", "prepare", "map"):
+            self.assertEqual(list(alerts.findings({"stage": stage, "error": "x"})),
+                             [{"kind": stage, "error": "x"}])
+
+    def test_follow_only_complete_lines(self):
+        row = json.dumps({"mapId": 9, "stage": "prepare", "error": "a" * 5000}).encode()
+        for history in (b"", row + b"\n"):
+            stream = io.BytesIO(history + row)
+            alerts.skip_history(stream)
+            self.assertEqual(list(alerts.read_complete(stream)), [])
+            offset = stream.tell()
+            stream.seek(0, 2)
+            stream.write(b"\n")
+            stream.seek(offset)
+            self.assertEqual([r["mapId"] for r in alerts.read_complete(stream)], [9])
+            self.assertEqual(list(alerts.read_complete(stream)), [])
+
+    def test_skip_history_at_complete_line(self):
+        stream = io.BytesIO(b'{"mapId":42,"stage":"map"}\n')
+        alerts.skip_history(stream)
+        self.assertEqual(list(alerts.read_complete(stream)), [])
