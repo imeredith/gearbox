@@ -106,6 +106,10 @@ impl Session {
 
     pub fn respawn(&mut self, standing: bool) -> bool {
         let Some(respawns) = self.respawns.as_ref() else { return false };
+        // The race reads no player input before its start, so a countdown press does nothing.
+        if self.clock.race_ms < 0 {
+            return true;
+        }
         let Some(passed) = respawns.passed else { return self.respawn_at_start() };
         let Some(respawn_point) = respawns.respawn_point.or_else(|| self.start_landmark()) else {
             return false;
