@@ -117,6 +117,28 @@ fn switching_to_standing_during_a_checkpoint_respawn_preserves_the_release() {
 }
 
 #[test]
+#[ignore = "requires local game packs"]
+fn respawn_presses_before_the_race_start_are_ignored() {
+    let map = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/maps/pf-364816.Map.Gbx");
+    let map = Map::parse(&std::fs::read(map).unwrap()).unwrap();
+    let mut session = gearbox_world::open(&map, &packs(), Default::default()).unwrap();
+    session.track_respawns();
+    let mut untouched = session.save().fork();
+    while session.race_ms() < 0 {
+        for standing in [false, true] {
+            assert!(session.respawn(standing));
+        }
+        assert_eq!(session.respawn_count(), 0, "at {} ms", session.race_ms());
+        assert_eq!(format!("{:?}", session.vehicle()), format!("{:?}", untouched.vehicle()));
+        session.step(Controls::default());
+        untouched.step(Controls::default());
+    }
+    assert_eq!(session.race_ms(), 0);
+    assert!(session.respawn(false));
+    assert_eq!(session.respawn_count(), 1);
+}
+
+#[test]
 #[ignore = "requires GBX_TEST_DATA and local game packs"]
 fn a_respawn_at_the_start_rearms_the_last_start_adjustment() {
     let dir = bench("297170");
