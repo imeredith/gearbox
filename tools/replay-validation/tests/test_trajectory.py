@@ -96,6 +96,15 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual(changes[2]["index"], 3)
         self.assertIsNone(changes[2]["gearboxMs"])
 
+    def test_wrapped_countdown_crossing(self):
+        for saved, changes in (
+            (-1521, []),
+            (-1530, [{"index": 1, "savedMs": -1530, "gearboxMs": -1521, "deltaMs": 9}]),
+        ):
+            with self.subTest(saved=saved):
+                self.run_data.update(declaredSplits=[saved, 110], splits=[4294965775, 110])
+                self.assertEqual(compare(self.run_data, 10)["splits"]["differences"], changes)
+
     def test_dnf_and_incomplete_series(self):
         self.run_data.update(timeMs=None, endMs=60, trace=self.run_data["trace"][:-1])
         coverage = compare(self.run_data, 10)["coverage"]

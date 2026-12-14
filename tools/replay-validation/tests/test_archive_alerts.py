@@ -19,6 +19,21 @@ class ArchiveAlerts(unittest.TestCase):
                          ["gain", "split_difference"])
         self.assertEqual(self.kinds(candidate={}), ["missing_splits"])
 
+    def test_wrapped_countdown_crossing(self):
+        # On 4691 the car starts inside CP1. Gearbox logs -1581 as 4294965715.
+        row = dict(mapId=4691, replayId=225830, regression=False, qualifies=False, retry=False,
+                   disposition="exact", candidateVerdict="exact",
+                   candidate={"declaredSplits": [-1581, 9610, 16694],
+                              "splits": [4294965715, 9610, 16694]})
+        self.assertEqual(list(alerts.findings(row)), [])
+        # 108005 saved -1530 and Gearbox computes -1521. That 9 ms difference is real.
+        row["candidate"] = {"declaredSplits": [-1530, 9598, 16416],
+                            "splits": [4294965775, 9598, 16416]}
+        self.assertEqual(list(alerts.findings(row)), [
+            {"kind": "split_difference", "saved": [-1530, 9598, 16416],
+             "actual": [-1521, 9598, 16416]}])
+        self.assertEqual(row["candidate"]["splits"][0], 4294965775)  # The logged row stays raw.
+
     def test_controls_and_errors(self):
         for state in ("dnf", "rejected", "server_time_mismatch", "unsupported_vehicle"):
             self.assertEqual(self.kinds(disposition=state, candidate={}), [])

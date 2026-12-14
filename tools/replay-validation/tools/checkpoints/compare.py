@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from tmtasengine.benchmark import signed_splits
 from tmtasengine.fixtures import verify_file
 from tmtasengine.reference import _parse
 
@@ -67,7 +68,7 @@ def report(reference, candidate, server, times):
         raise ValueError(f"Trace {times} does not end at the reported finish and count")
     if "splits" not in data:
         raise ValueError(f"Gearbox has no result: {data.get('error')}")
-    recorded, gearbox = data["declaredSplits"], data["splits"]
+    recorded, gearbox = data["declaredSplits"], signed_splits(data["splits"])
     return {
         "replayId": reference["replayId"], "mapId": reference["mapId"], "mapUid": logged["mapUid"],
         "replaySha256": reference["replaySha256"], "simSha256": candidate["simSha256"],

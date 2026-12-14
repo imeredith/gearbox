@@ -12,7 +12,7 @@ import re
 import sys
 from pathlib import Path
 
-from .benchmark import error_kind, regression, verdict
+from .benchmark import error_kind, regression, signed_splits, verdict
 
 LIMIT = 60_000
 COUNTS = ("timeMs", "checkpoints", "respawns")
@@ -76,7 +76,7 @@ def _exclusion(server):
 
 def _split_change(baseline, candidate):
     matched = [
-        run.get("splits") is not None and run.get("splits") == run.get("declaredSplits")
+        run.get("splits") is not None and signed_splits(run["splits"]) == run.get("declaredSplits")
         for run in (baseline, candidate)
     ]
     return {
@@ -143,9 +143,13 @@ def compare(results, baseline, candidate):
         before, after = item["baselineVerdict"], item["candidateVerdict"]
 
         # Error text holds paths and thread IDs, so two errors are the same result.
-        item["changed"] = not (before == after == "error") and any(
-            item["baseline"].get(k) != item["candidate"].get(k)
-            for k in (*COUNTS, "splits", "mapUid", "declaredMs")
+        item["changed"] = not (before == after == "error") and (
+            any(
+                item["baseline"].get(k) != item["candidate"].get(k)
+                for k in (*COUNTS, "mapUid", "declaredMs")
+            )
+            or signed_splits(item["baseline"].get("splits"))
+            != signed_splits(item["candidate"].get("splits"))
         )
         item["regression"] = regression(server, item["baseline"], item["candidate"])
         item["reason"] = _exclusion(server)

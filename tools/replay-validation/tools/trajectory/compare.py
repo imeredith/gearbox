@@ -42,6 +42,9 @@ def split_report(saved, actual):
             integer(a)
         if index <= len(actual):
             integer(b)
+            # Gearbox wraps a checkpoint reached during the countdown to u32.
+            if 2**31 <= b < 2**32:
+                b -= 2**32
         if a is None or a != b:
             changes.append({"index": index, "savedMs": a, "gearboxMs": b,
                             "deltaMs": None if a is None or b is None else b - a})

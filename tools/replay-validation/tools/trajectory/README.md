@@ -65,7 +65,8 @@ or arguments.
 * Split differences compare the saved ghost's `declaredSplits` with Gearbox
   `splits` by one-based index, including finish when present. Positive
   deltas mean Gearbox was later. Missing values have null deltas.
-  Check both counts. Empty split lists provide no evidence of agreement.
+  Gearbox wraps a checkpoint reached during the countdown to u32. The report
+  shows it as a negative time. Check both counts. Empty split lists provide no evidence of agreement.
 
 These diagnostics cannot qualify a fix. They do not verify provenance,
 server validity or baseline failure. Independently require an untouched

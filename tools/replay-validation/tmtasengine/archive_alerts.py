@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from .archive_check import utc_timestamp
+from .benchmark import signed_splits
 
 
 def findings(row):
@@ -33,7 +34,7 @@ def findings(row):
     # These are recording times. The current server may differ from them.
     if row.get("candidateVerdict") == "exact" and row["disposition"] in ("exact", "adapter_error"):
         run = row["candidate"]
-        saved, actual = run.get("declaredSplits"), run.get("splits")
+        saved, actual = run.get("declaredSplits"), signed_splits(run.get("splits"))
         if not saved or actual is None:
             yield {"kind": "missing_splits"}
         elif saved != actual:

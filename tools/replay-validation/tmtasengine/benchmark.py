@@ -80,6 +80,17 @@ def error_kind(message, *, server=False):
     return "adapter_error"
 
 
+def signed_splits(splits):
+    """Read Gearbox split times as i32, as recordings and the server store them.
+
+    Gearbox subtracts the race start in u32, so a checkpoint reached during the
+    countdown wraps. Logs keep the raw value. Use this only to compare or report.
+    """
+    if splits is None:
+        return None
+    return [ms - 2**32 if 2**31 <= ms < 2**32 else ms for ms in splits]
+
+
 def verdict(row):
     server, sim = row["server"], row["gearbox"]
     if "error" in sim and error_kind(sim["error"]) == "unsupported_vehicle":

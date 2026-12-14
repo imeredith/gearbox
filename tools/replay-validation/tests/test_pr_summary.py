@@ -123,6 +123,21 @@ class SummaryTests(unittest.TestCase):
                 self.assertIn(text, render([item]))
         self.assertEqual(self.one(run(), good, good)["reason"], "Already exact")
 
+    def test_wrapped_countdown_split(self):
+        def early(ms):
+            return run(splits=[ms, 1000], declaredSplits=[-1530, 1000])
+
+        # The same time as u32 and i32 is no change. A real 9 ms move still is.
+        for before, after, reason in (
+            (4294965766, -1530, "Already exact"),
+            (4294965766, 4294965775, "Already exact, splits no longer match the recording"),
+            (4294965775, 4294965766, "Already exact, splits now match the recording"),
+        ):
+            with self.subTest(before=before, after=after):
+                item = self.one(run(), early(before), early(after))
+                self.assertEqual(item["reason"], reason)
+                self.assertFalse(item["qualifies"] or item["regression"])
+
     def test_markdown_has_every_id_and_no_raw_errors(self):
         data = logs((run(), ERROR, run()), (run(), run(), run()), (run(), run(), ERROR))
         text = render(compare(*data))

@@ -26,6 +26,25 @@ The reference `server1980.jsonl` and a00b0b5 log contain 1,514 accepted runs wit
 
 In a random control of 32 other runs (12 with respawns), server, Gearbox and recording agree on every split. The remaining runs were not traced. None of this counts as a fix, since the finish already matched.
 
+## Checkpoints reached during the countdown
+
+On map 4691 the car starts inside CP1, so each side records CP1 in its first playback tick. Those ticks differ, so **a CP1 difference there doesn't show a physics error**. Times below are in ms relative to the race start.
+
+| Replay | Server result | Recording CP1 | Gearbox b95a267 CP1 | Server CP1 | Later splits, Gearbox and server |
+|---|---|---|---|---|---|
+| 225830 | valid, 16694 | −1581 | −1581 | −181 | 9610, 16694 |
+| 108005 | valid, 16416 | −1530 | −1521 | −181 | 9598, 16416 |
+| 64946 | rejected, 16351 | −1550 | −1541 | −181 | 9796, 16351 |
+| 79637 | non-finish | −1491 | −1491 | −181 | 9631 |
+
+- The server starts every one of these runs at −190 ms. Its clock reads 2010 and the race start is 2200. CP1 follows 9 ms into that tick.
+- Gearbox starts at the recorded input offset, or at −1500 ms when the recording has none. CP1 also follows 9 ms into that tick. Started at −190 ms as a diagnostic, it gives −181 and the same later splits on all four.
+- 108005 and 64946 saved the start of the first tick, without the 9 ms. Why is not known.
+
+Gearbox logs such a time as a wrapped u32. This tool reads it as signed, and still reports `gearboxMatchesServer` as false because −1581 and −181 are different times. No finish changes and nothing here qualifies as a fix.
+
+Replay 17418 on map 20876 is the older pattern instead. Server and Gearbox agree on 3084, 8875, 12172, 14622, 19838 and 23718. Only the 2020-11-05 recording differs, with 14625 and 19835 for CP4 and CP5.
+
 ## Use
 
 Needs Linux x86-64, GDB with Python, `unshare` with user namespaces, the pinned server beside its Packs, a server reference and a `tmtasengine.qualify` log of one Gearbox build. Nothing is built or downloaded. Each replay takes about three seconds.

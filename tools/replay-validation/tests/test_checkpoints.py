@@ -36,6 +36,16 @@ class CheckpointTest(unittest.TestCase):
         self.candidate["data"].update(declaredSplits=[400, 900])
         self.assertEqual(self.report(), (False, True))
 
+    def test_countdown_crossing_is_signed_but_still_compared(self):
+        data = self.candidate["data"]
+        data.update(splits=[2**32 - 181, 900], declaredSplits=[-181, 900])
+        self.assertEqual(self.report([-181, 900]), (True, True))
+        # 225830 on 4691: Gearbox agrees with the recording, not with the server's countdown.
+        data.update(splits=[4294965715, 900], declaredSplits=[-1581, 900])
+        self.assertEqual(self.report([-181, 900]), (False, False))
+        row = compare.report(self.reference, self.candidate, self.server, [-181, 900])
+        self.assertEqual(row["gearboxMs"], [-1581, 900])
+
     def test_respawn_difference_is_not_a_match(self):
         self.candidate["data"]["respawns"] = 1
         self.assertEqual(self.report(), (False, True))

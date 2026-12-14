@@ -112,7 +112,7 @@ python3 -m tmtasengine.archive_alerts .cache/archive-check.jsonl .cache/live-map
   --follow-until 2026-12-15T07:15:00Z
 ```
 
-Each JSON line identifies the map, the replay if present, and the kind of finding. Check `regression` and `mismatch` first. A `server_time_mismatch` alert means the server accepted a different time from the recording and the candidate also missed the server result. Investigate it as a control and exclude it from qualifying gains. A `split_difference` compares against the recording and needs confirmation on the current server. A `gain` still needs a full regression check. This is an event stream, so retries can produce more than one finding per file. Use the latest worker results for totals.
+Each JSON line identifies the map, the replay if present, and the kind of finding. Check `regression` and `mismatch` first. A `server_time_mismatch` alert means the server accepted a different time from the recording and the candidate also missed the server result. Investigate it as a control and exclude it from qualifying gains. A `split_difference` compares against the recording and needs confirmation on the current server. Logs keep Gearbox's raw split times, where a checkpoint reached during the countdown is a wrapped u32 such as 4294965715. The comparison and the alert read it as −1581 ms. A `gain` still needs a full regression check. This is an event stream, so retries can produce more than one finding per file. Use the latest worker results for totals.
 
 Each adapter normally loads the packs again for every replay. Add `--batch candidate` or `--batch baseline candidate` to keep one `tmtas-batch` process for each named tool instead. Replays still run one at a time, each in its own fork.
 
