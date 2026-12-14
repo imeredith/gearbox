@@ -82,3 +82,37 @@ that attribution when layouts agree.
   Respawn runs have their own phase. When the vehicle is absent, only the
   body array contributes and `noCarNs` records inclusive sample ranges.
 - This audit measures state agreement. It awards no new fixes.
+
+## Explaining body-count gaps
+
+`gaps.py` explains layout gaps in one replay. It recaptures the replay
+because the audit keeps no raw traces. It uses the same gates, probe and
+pinned server, and writes no checkpoint. The output keeps the strict result
+unchanged under `strict`. Explained calls still count in `layout`, and
+coverage stays `unmatched`.
+
+```bash
+nice python3 -B -m tools.body_audit.gaps --build "$BUILD" \
+    --server "$SERVER" --packs "$PACKS" --adapter "$ADAPTER" \
+    --replays "$REPLAYS" --reference "$REFERENCE" --candidate "$CANDIDATE" \
+    --id "$REPLAY_ID"
+```
+
+During a car switch the server keeps the outgoing car's body for one tick
+and appends the incoming one. Gearbox reuses the body. `retainedOutgoingCar`
+requires all of the following in one tick, bit for bit:
+
+- Every server call has one more body than its paired Gearbox call, and the
+  car is Gearbox's last body.
+- Shared bodies match, and the last server body matches Gearbox's car.
+- The server body before it stays frozen at the car's last state from the
+  previous tick and differs from the incoming car.
+- Both neighbouring ticks match completely, and the incoming car's last
+  state opens the next tick.
+
+Any other gap is `unexplained`, with the failed checks listed in `failed`.
+`activeCar` and `shared` are state differences to investigate. `layout`
+means the body order has not been verified for this rule. `extraServer`
+counts calls in that tick with no Gearbox sample. Only their cars are checked.
+The traces do not name car models, so confirm a new switch pattern in the
+engines before relying on this label.
