@@ -350,7 +350,21 @@ pub fn rotate(positions: &mut [[f32; 3]], angle: f32, axis: usize) {
     }
 }
 
-pub(crate) fn apply(c: &mut Crystal, selections: &[Selection], transform: impl Fn(&mut [[f32; 3]])) {
+pub(crate) fn transform_groups(
+    c: &mut Crystal,
+    selections: &[Selection],
+    individually: bool,
+    transform: impl Fn(&mut [[f32; 3]]),
+) {
+    // Each reference includes its descendants. Compute its pivot from the
+    // current vertices, including edits made by earlier references.
+    let size = if individually { 1 } else { selections.len().max(1) };
+    for part in selections.chunks(size) {
+        apply(c, part, &transform);
+    }
+}
+
+fn apply(c: &mut Crystal, selections: &[Selection], transform: impl Fn(&mut [[f32; 3]])) {
     let mut points = Vec::new();
     for selection in selections {
         for &p in selection {
@@ -403,6 +417,54 @@ mod tests {
         apply(&mut c, &selections, |p| scale(p, [2., 1., 1.]));
         let x: Vec<_> = c.geometry[0].positions.iter().map(|p| p[0]).collect();
         assert_eq!(x, [-2.5, -0.5, 1.5, 3.5, 5.5, 7.5, 6.]);
+    }
+
+    fn scale_fixture() -> Geometry {
+        Geometry {
+            positions: vec![
+                [0., 0., 0.],
+                [6., 0., 0.],
+                [0., 3., 0.],
+                [12., 0., 6.],
+                [18., 0., 6.],
+                [12., 3., 6.],
+            ],
+            faces: vec![(vec![0, 1, 2], 0), (vec![3, 4, 5], 0)],
+            face_groups: vec![0, 1],
+            group_parents: vec![u32::MAX; 2],
+            face_uvs: vec![],
+            normals: vec![],
+            edges: vec![],
+            ages: vec![],
+        }
+    }
+
+    #[test]
+    fn individual_scale_uses_each_referenced_groups_vertex_centroid() {
+        let mut c = Crystal { geometry: vec![scale_fixture()], ..Crystal::default() };
+        let layers = [(None, vec![7, 9], false, 0)];
+        let selections = select(&c, &layers, &[(9, None), (7, None)]);
+        transform_groups(&mut c, &selections, true, |p| scale(p, [1.5, 2., 1.5]));
+        assert_eq!(
+            c.geometry[0].positions,
+            [[-1., -1., 0.], [8., -1., 0.], [-1., 5., 0.], [11., -1., 6.], [20., -1., 6.], [11., 5., 6.],]
+        );
+    }
+
+    #[test]
+    fn individual_scale_recomputes_child_pivot_after_scaling_parent() {
+        let mut g = scale_fixture();
+        g.group_parents = vec![2, 3, u32::MAX, 2];
+        let mut c = Crystal { triggers: vec![g], ..Crystal::default() };
+        let layers = [(None, vec![10, 11, 12, 13], true, 0)];
+        let selections = select(&c, &layers, &[(12, None), (13, None)]);
+        transform_groups(&mut c, &selections, true, |p| scale(p, [2., 1., 2.]));
+        // The parent pivot is (8, 1, 3). The second triangle's center
+        // moves from (14, 1, 6) to (20, 1, 9) before its own scale.
+        assert_eq!(
+            c.triggers[0].positions,
+            [[-8., 0., -3.], [4., 0., -3.], [-8., 3., -3.], [12., 0., 9.], [36., 0., 9.], [12., 3., 9.],]
+        );
     }
 
     #[test]

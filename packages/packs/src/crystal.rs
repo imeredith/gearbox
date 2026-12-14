@@ -473,16 +473,18 @@ fn read_layers(
                                     todo!("crystal modifier with an enclosing/parameter id table");
                                 }
                                 let selections = crate::crystal_modifiers::select(&out, &layers, &refs);
-                                if individually {
-                                    todo!("individual-group crystal scale");
-                                }
-                                crate::crystal_modifiers::apply(&mut out, &selections, |positions| {
-                                    if kind == 4 {
-                                        crate::crystal_modifiers::scale(positions, value);
-                                    } else {
-                                        crate::crystal_modifiers::translate(positions, value);
-                                    }
-                                });
+                                crate::crystal_modifiers::transform_groups(
+                                    &mut out,
+                                    &selections,
+                                    individually,
+                                    |positions| {
+                                        if kind == 4 {
+                                            crate::crystal_modifiers::scale(positions, value);
+                                        } else {
+                                            crate::crystal_modifiers::translate(positions, value);
+                                        }
+                                    },
+                                );
                             }
                         }
                         3 => {
@@ -501,10 +503,12 @@ fn read_layers(
                                 let rotate = |positions: &mut [[f32; 3]]| {
                                     crate::crystal_modifiers::rotate(positions, angle, axis);
                                 };
-                                let size = if individually { 1 } else { selections.len().max(1) };
-                                for part in selections.chunks(size) {
-                                    crate::crystal_modifiers::apply(&mut out, part, rotate);
-                                }
+                                crate::crystal_modifiers::transform_groups(
+                                    &mut out,
+                                    &selections,
+                                    individually,
+                                    rotate,
+                                );
                             }
                         }
                         12 => {
