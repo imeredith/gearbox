@@ -144,10 +144,30 @@ async def collect(client, seed, row, db):
         ids.update(r["ReplayId"] for r in page if r["HasFile"])
     draw = sorted(ids)
     random.Random(f"{seed}-{mid}").shuffle(draw)
+    # Count already published files first so a retry after a substitution
+    # cannot download a sixth replay if the original file has recovered.
+    pending = {r[0] for r in db.execute(
+        "SELECT replay_id FROM pending_replays WHERE map_id = ?", (mid,)
+    )}
+    draw.sort(key=lambda rid: rid not in pending)
     saved = []
     unavailable = []
-    for rid in draw:
-        if await fetch(client.replay, rid):
+    failed = None
+    for i, rid in enumerate(draw):
+        try:
+            downloaded = await fetch(client.replay, rid)
+        except HTTPError as exc:
+            # Exchange has exhausted its retries. Allow one broken file,
+            # never a rate limit, outage, or a reduced sample.
+            if (exc.code != 500 or exc.headers.get("Retry-After") or failed is not None
+                    or len(saved) + len(draw) - i - 1 < 5):
+                raise
+            failed = exc
+            unavailable.append(rid)
+            print(json.dumps({"map": mid, "replay": rid, "http": 500, "action": "try alternate"}),
+                  flush=True)
+            continue
+        if downloaded:
             saved.append(rid)
             # All listings and this file are complete. Let offline checks
             # start even if a later download interrupts this map.
@@ -160,6 +180,8 @@ async def collect(client, seed, row, db):
                 break
         else:
             unavailable.append(rid)
+    if failed is not None and len(saved) < 5:
+        raise failed
     return saved, unavailable
 
 

@@ -118,6 +118,52 @@ class ArchiveTests(unittest.IsolatedAsyncioTestCase):
         await self.run_archive()
         self.download.assert_not_called()
 
+    async def test_one_broken_replay_can_be_replaced_without_lowering_the_sample(self):
+        draw = list(range(1, 7))
+        random.Random("12-1").shuffle(draw)
+        self.download.side_effect = [
+            listing(item(1)), b"GBXmap", listing(*map(replay, draw)),
+            b"GBXfirst", *(error("file", 500) for _ in range(3)),
+            b"GBXsecond", b"GBXthird", b"GBXfourth", b"GBXfifth",
+        ]
+        await self.run_archive(upper=1, seed=12)
+        attempts = [int(call.args[0].split("/")[1]) for call in self.download.call_args_list[3:]]
+        self.assertEqual(attempts, draw[:1] + [draw[1]] * 3 + draw[2:])
+        with closing(sqlite3.connect(self.root / "archive.sqlite3")) as db:
+            saved, failed = db.execute("SELECT replay_ids, unavailable_ids FROM maps").fetchone()
+        self.assertEqual(json.loads(saved), draw[:1] + draw[2:])
+        self.assertEqual(json.loads(failed), [draw[1]])
+        self.assertEqual(archive.status(self.root)["replays"], 5)
+
+    async def test_replay_substitution_respects_backoff_and_stops_on_outage(self):
+        self.download.side_effect = [
+            listing(item(1)), b"GBXmap", listing(*map(replay, range(1, 8))),
+            *(error("file", 500, {"Retry-After": "60"}) for _ in range(3)),
+        ]
+        with self.assertRaises(HTTPError):
+            await self.run_archive(upper=1, seed=12)
+        before = self.now
+        self.download.side_effect = [error("file", 500) for _ in range(6)]
+        with self.assertRaises(HTTPError):
+            await self.run_archive()
+        self.assertGreaterEqual(self.now - before, 60)
+        self.assertEqual(archive.status(self.root)["processed"], 0)
+
+    async def test_unavailable_alternate_does_not_hide_incomplete_sample(self):
+        self.download.side_effect = [
+            listing(item(1)), b"GBXmap", listing(*map(replay, range(1, 7))),
+            *(error("file", 500) for _ in range(3)),
+            *(b"GBXok" for _ in range(4)), error("file", 410),
+        ]
+        with self.assertRaises(HTTPError) as caught:
+            await self.run_archive(upper=1, seed=12)
+        self.assertEqual(caught.exception.code, 500)
+        self.assertEqual(archive.status(self.root)["processed"], 0)
+        self.download.side_effect = [b"GBXrecovered"]
+        await self.run_archive()
+        self.assertEqual(archive.status(self.root)["replays"], 5)
+        self.assertEqual(len(list((self.root / "files").glob("*.Replay.Gbx"))), 5)
+
     async def test_resume_partial_map_and_retry_after_across_restart(self):
         self.download.side_effect = [
             listing(item(1)), b"GBXmap", listing(replay(8), replay(9)), b"GBXreplay",
