@@ -139,6 +139,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Did the route or a split change? | [Trajectory comparison](tools/trajectory/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
 | Which contact branch ran, and what did the solver return? | [Turnstile trace for 233624](tools/turnstile/) |
+| Which respawn presses reached the counter? | [Respawn trace](tools/respawn/) |
 | How did a checkpoint timestamp get rounded? | [Checkpoint trace for 60768](tools/cp3/) |
 
 The GDB examples are specific to the documented Linux build and recording. Run them only on a private offline validation process. They observe selected calls and branches. Names inferred from the stripped executable may differ from the original source.
