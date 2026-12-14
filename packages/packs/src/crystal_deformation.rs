@@ -1608,6 +1608,29 @@ mod tests {
         assert!(faces.iter().zip(&uvs).all(|((face, _), uv)| face.len() == uv.len()));
     }
 
+    // The final weld moves the last vertex into each gap, so after welding 3 into
+    // 6 it would keep 2 instead of 4. Insertion welds edge ends in list order first.
+    #[test]
+    fn insertion_picks_the_surviving_edge_ends_before_the_final_weld() {
+        let positions = [
+            [3., 0., 1.],
+            [3., 1., 1.],
+            [2., 0., 2e-6],
+            [0., 0., 2e-6],
+            [2., 0., 0.],
+            [1., 1., 0.],
+            [0., 0., 0.],
+            [-1., 0., 1.],
+            [-1., 1., 1.],
+        ];
+        let faces = [(vec![0, 1, 2], 0), (vec![3, 4, 5], 0), (vec![6, 7, 8], 0)];
+        let mut mesh = mesh(&positions, &faces, &[0; 3]);
+        clean_group(&mut mesh, 0).unwrap();
+        assert!(!mesh.split);
+        let (_, faces, _, _) = mesh.finish();
+        assert_eq!(faces, [(vec![0, 1, 4], 0), (vec![6, 4, 5], 0), (vec![6, 7, 8], 0)]);
+    }
+
     #[test]
     fn rebuilt_faces_have_at_most_four_corners() {
         let positions = [
