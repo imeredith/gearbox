@@ -190,6 +190,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Which contact value first differs within a time window? | [Contact window trace](tools/contact_window/) |
 | Which contact branch ran, and what did the solver return? | [Turnstile trace for 233624](tools/turnstile/) |
 | Which respawn presses reached the counter? | [Respawn trace](tools/respawn/) |
+| Which controls does the server play, and when does it release them? | [Input tail trace](tools/input_tail/) |
 | Does a split differ from the server or only from the recording? | [Checkpoint comparison](tools/checkpoints/) |
 | How did a checkpoint timestamp get rounded? | [Checkpoint trace for 60768](tools/cp3/) |
 
