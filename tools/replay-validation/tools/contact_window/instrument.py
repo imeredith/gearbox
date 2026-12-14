@@ -1,4 +1,5 @@
 """Add the matching contact log to a disposable Gearbox checkout and write its adapter."""
+import os
 import sys
 from pathlib import Path
 
@@ -70,6 +71,23 @@ DONE = '''        if on {
 BODY = '''        gearbox_engine::dyna::trace::emit("body", format!("\\"slot\\":{},\\"path\\":{path:?},\\"modifier\\":{:?}",
             self.bodies.len(), placement.modifier.unwrap_or("")));
 '''
+LIST = '''    if crate::dyna::trace::on() {
+        use crate::{collision::ContactFlags, dyna::trace::{bits, emit, vec}};
+        emit("list", format!("\\"n\\":{}", list.len()));
+        for (i, c) in list.as_slice().iter().enumerate() {
+            let entry = geometry.entry(c.other_entry());
+            let item = geometry.entry_item(c.other_entry()).id;
+            let other = if c.flags.contains(ContactFlags::OTHER_POINT) { format!("{:?}", vec(c.other_point)) } else { "null".into() };
+            emit("contact", format!("\\"i\\":{i},\\"item\\":{item},\\"placement\\":{:?},\\"point\\":{:?},\\"other_point\\":{other},\\"normal\\":{:?},\\"penetration\\":{:?},\\"material\\":{},\\"car_material\\":{},\\"flags\\":{}",
+                bits(&entry.iso.to_array()), vec(c.point), vec(c.normal), vec(c.penetration),
+                c.material_b, c.material_a, c.flags.bits()));
+            if let crate::shape::Shape::Mesh(mesh) = geometry.shape(entry.shape) {
+                emit("mesh", format!("\\"i\\":{i},\\"size\\":\\"{}-{}\\"",
+                    mesh.vertices.len(), mesh.triangles.len()));
+            }
+        }
+    }
+'''
 
 
 def insert(path, *edits):
@@ -91,7 +109,17 @@ def main(checkout, adapter):
            ("", TRACE, "pub trait Collision {\n"),
            ("", "        trace::NOW.store(t, std::sync::atomic::Ordering::Relaxed);\n",
             "        for motion in &mut self.animations {\n"))
-    insert(dyna / "solver/mod.rs",
+    if os.environ.get("STAGE") == "before-solver":
+        insert(packages / "engine/src/vehicle/contacts.rs", ("    list.sort(geometry);\n", LIST, ""))
+    else:
+        instrument_solver(packages)
+    (adapter / "src").mkdir(parents=True, exist_ok=True)
+    (adapter / "Cargo.toml").write_text(manifest)
+    (adapter / "src/main.rs").write_text(source)
+
+
+def instrument_solver(packages):
+    insert(packages / "engine/src/dyna/solver/mod.rs",
            ("use super::constants::{NULL_INDEX, SOLVER_EPSILON};\n", "use super::trace;\n", ""),
            ("        let saved = self.bodies[slot].inertia.clone();\n", ENTER, ""),
            ("            let vn = r.dot_yxz(n);\n", SPEED, ""),
@@ -99,9 +127,6 @@ def main(checkout, adapter):
            ("            residual = solve_contacts(&mut self.bodies, &mut rows);\n", PASS, ""),
            ("        }\n", DONE, "        self.bodies[slot].place_at_center(true);\n        rows.clear();\n"))
     insert(packages / "world/src/bodies/decode.rs", ("", BODY, "        self.bodies.push(Instance {\n"))
-    (adapter / "src").mkdir(parents=True, exist_ok=True)
-    (adapter / "Cargo.toml").write_text(manifest)
-    (adapter / "src/main.rs").write_text(source)
 
 
 if __name__ == "__main__":

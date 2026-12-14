@@ -188,6 +188,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Which recordings does a moving obstacle change reach? | [Moving obstacle survey](tools/obstacle_drift/) |
 | Where did the moving bodies first diverge? | [Body-state audit](tools/body_audit/) |
 | Which contact value first differs within a time window? | [Contact window trace](tools/contact_window/) |
+| Which contacts does collision detection find, also those that never reach the solver? | [Contact window trace, `--before-solver`](tools/contact_window/#before-the-solver) |
 | Which contact branch ran, and what did the solver return? | [Turnstile trace for 233624](tools/turnstile/) |
 | Which respawn presses reached the counter? | [Respawn trace](tools/respawn/) |
 | Which controls does the server play, and when does it release them? | [Input tail trace](tools/input_tail/) |

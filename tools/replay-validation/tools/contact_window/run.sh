@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 usage() {
-    echo "Usage: bash tools/contact_window/run.sh SERVER SERVER_PACKS GAME_PACKS ID.Replay.Gbx LO_MS HI_MS BUILD..." >&2
+    echo "Usage: bash tools/contact_window/run.sh [--before-solver] SERVER SERVER_PACKS GAME_PACKS ID.Replay.Gbx LO_MS HI_MS BUILD..." >&2
     echo "BUILD is a Gearbox revision, REVISION+FILE.patch or a saved .probe file" >&2
     exit 2
 }
 fail() { echo "$*" >&2; exit 1; }
+export STAGE=solver
+[[ ${1-} != --before-solver ]] || { STAGE=before-solver; shift; }
 (( $# >= 7 )) && [[ $4 == *.Replay.Gbx && $5 =~ ^[0-9]+$ && $6 =~ ^[0-9]+$ ]] && (( 10#$5 <= 10#$6 )) || usage
 [[ tools/contact_window/run.sh -ef $0 ]] || fail "Start in tools/replay-validation"
 tool=$PWD/tools/contact_window
@@ -14,6 +16,7 @@ server=$(realpath -e "$1") server_packs=$(realpath -e "$2") packs=$(realpath -e 
 name=$(basename "$4")
 export WINDOW="$((10#$5)) $((10#$6))"
 out=$PWD/.cache/contact_window/${name%.Replay.Gbx}-${WINDOW/ /-}
+[[ $STAGE == solver ]] || out+=-$STAGE
 gearbox=$(git -C "${GEARBOX:-../..}" rev-parse --show-toplevel)
 shift 6
 
@@ -24,6 +27,9 @@ for build; do
         commit="" file=$(realpath -e "$build") label=$(basename "$build" .probe)
         # An adapter without the log would look like a run without contacts.
         grep -aqF '{"k":"' "$file" || fail "$build isn't a contact window probe"
+        saved=solver
+        ! grep -aqF '"penetration":' "$file" || saved=before-solver
+        [[ $saved == "$STAGE" ]] || fail "$build logs the $saved stage"
     else
         rev=${build%%+*} file=""
         commit=$(git -C "$gearbox" rev-parse --verify --end-of-options "$rev^{commit}")
@@ -61,7 +67,10 @@ cp "$input" "$replay"
         gdb -nx -batch -x "$tool/server.gdb" --args ./TrackmaniaServer /validatepath=run/
 ) >"$out/server.log" 2>&1
 grep -E '"(IsValid|Desc)"' "$out/server.log"
-[[ -s $out/server.jsonl ]] || fail "The server solved no vehicle contact in this window"
+if [[ ! -s $out/server.jsonl ]]; then
+    [[ $STAGE == solver ]] || fail "The server ran no vehicle collision step in this window"
+    fail "The server solved no vehicle contact in this window. Run it again with --before-solver"
+fi
 
 sim=$out/sim
 git init -q "$sim"

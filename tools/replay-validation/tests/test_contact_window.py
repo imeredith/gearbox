@@ -57,6 +57,33 @@ class CompareTest(unittest.TestCase):
         self.assertEqual([found[1:] for found in compare([rows[0], contact(0)], [rows[1], contact(ONE)])],
                          [("n", 1, 2), ("weights[1]", "nothing", 0.0)])
 
+    def test_contact_list_before_the_solver(self):
+        def step(n, point):
+            return [dict(k="list", t=5_000_000, n=n)] + [dict(k="contact", t=5_000_000, i=i, item=7666, point=[point])
+                                                         for i in range(n)]
+
+        mesh = dict(k="mesh", t=5_000_000, i=0, size="112-220")
+        server = [dict(k="list", t=3_000_000, n=0)] + step(1, ONE)
+        status, output = self.run_main(server, server[:1] + step(2, 0) + [mesh])
+        self.assertEqual(status, 1)
+        self.assertIn("1 server contacts in 2 substeps\n", output)
+        self.assertIn("5 ms list n  server 1  Gearbox 2", output)
+        self.assertIn("5 ms contact 0 point[0]  server 1.0  Gearbox 0.0", output)
+        self.assertIn("5 ms end records  server 3  Gearbox 4", output)
+        self.assertIn("5 ms  server 1 contacts  Gearbox 2  equal 0", output)
+        self.assertIn("server item 7666\n  Gearbox item 7666 mesh 112-220", output)
+        many = [[dict(k=k, t=t, n=1, i=0, point=[point]) for t in range(7) for k in ("list", "contact")]
+                for point in (0, ONE)]
+        self.assertIn("\n  2 more unequal substeps\n", self.run_main(*many)[1])
+        # Later substeps are still counted after a missing contact ends the pairing.
+        later = [dict(k="list", t=7_000_000, n=1), dict(contact(ONE, t=7_000_000), i=0)]
+        _, output = self.run_main(step(1, ONE) + later, [dict(k="list", t=5_000_000, n=0)] + later)
+        self.assertIn("5 ms  server 1 contacts  Gearbox 0  equal 0", output)
+        self.assertNotIn("7 ms", output)
+        # Item numbers differ between equal runs on some maps, so they are only names.
+        renumbered = [{**row, "item": 7668} if row["k"] == "contact" else row for row in server]
+        self.assertEqual(self.run_main(server, renumbered + [mesh])[0], 0)
+
     def test_unusable_captures_are_not_a_difference(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "capture"
@@ -95,8 +122,8 @@ class RunTest(unittest.TestCase):
         return root
 
     @staticmethod
-    def launch(root, *builds, path="/usr/bin:/bin"):
-        args = ["bash", RUN, "server", ".", ".", "1.Replay.Gbx", "10", "20", *builds]
+    def launch(root, *builds, path="/usr/bin:/bin", options=()):
+        args = ["bash", RUN, *options, "server", ".", ".", "1.Replay.Gbx", "10", "20", *builds]
         return subprocess.run(args, cwd=root, env={"PATH": path, "GEARBOX": str(root)},
                               capture_output=True, text=True)
 
@@ -136,6 +163,29 @@ class RunTest(unittest.TestCase):
 
             out.rename(root / "failed")
             self.assertEqual(run("silent.probe", "equal.probe").returncode, 0)
+
+    def test_stages_keep_separate_output_and_probes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.stand_in(tmp)
+            (root / "bin").mkdir()
+            row = '{"k":"list","t":1,"n":0}'
+            self.script(root / "bin/sha256sum", "exit 0\n")
+            self.script(root / "bin/unshare",
+                        f"[ $STAGE != before-solver ] || echo '{row}' >\"$OUT\"\necho '\"IsValid\" : true'\n")
+            self.script(root / "solver.probe", '# {"k":"\n')
+            self.script(root / "list.probe", f"# \"penetration\":\necho '{row}' >\"$OUT\"\n")
+
+            def run(build, *options):
+                return self.launch(root, build, path=f"{root}/bin:/usr/bin:/bin", options=options)
+
+            self.assertIn("logs the solver stage", run("solver.probe", "--before-solver").stderr)
+            self.assertIn("logs the before-solver stage", run("list.probe").stderr)
+            self.assertFalse((root / ".cache").exists())
+            self.assertIn("Run it again with --before-solver", run("solver.probe").stderr)
+            result = run("list.probe", "--before-solver")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 server contacts in 1 substeps\n1 server records, 0 unequal values\n",
+                          (root / ".cache/contact_window/1-10-20-before-solver/list.txt").read_text())
 
     def test_another_server_build_never_starts(self):
         with tempfile.TemporaryDirectory() as tmp:

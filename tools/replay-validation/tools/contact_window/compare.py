@@ -20,14 +20,18 @@ def flatten(value, name=""):
 
 
 def load(path):
-    rows, bodies = [], {}
+    rows, names = [], {}
     with open(path) as lines:
         for row in map(json.loads, lines):
             if row["k"] == "body":
-                bodies[row["slot"]] = row
+                names[row["slot"]] = f"body {row['slot']} {row['path']} {row['modifier']}"
+            elif row["k"] == "mesh":
+                names[row["t"], row["i"]] += f" mesh {row['size']}"
             else:
+                if "item" in row:  # each side numbers items its own way
+                    names[row["t"], row["i"]] = f"item {row.pop('item')}"
                 rows.append(row)
-    return rows, bodies
+    return rows, names
 
 
 def compare(server, gearbox):
@@ -50,12 +54,24 @@ def compare(server, gearbox):
     return found
 
 
+def substeps(rows):
+    """Group contacts by substep without their index, as one extra contact moves the rest."""
+    steps = {row["t"]: [] for row in rows if row["k"] == "list"}
+    for row in rows:
+        if steps and row["k"] == "contact":
+            steps[row["t"]].append({**row, "i": 0})
+    return steps
+
+
 def main(server_path, gearbox_path):
-    server, _ = load(server_path)
-    gearbox, bodies = load(gearbox_path)
+    server, server_names = load(server_path)
+    gearbox, names = load(gearbox_path)
     if not server:
         raise ValueError("no server contacts in this window")
     found = compare(server, gearbox)
+    before, after = substeps(server), substeps(gearbox)
+    if before:
+        print(f"{sum(map(len, before.values()))} server contacts in {len(before)} substeps")
     print(f"{len(server)} server records, {len(found)} unequal values")
     if not found:
         return 0
@@ -65,9 +81,21 @@ def main(server_path, gearbox_path):
             kinds.add(row["k"])
             index = f" {row['i']}" if "i" in row else ""
             print(f"  {row['t'] / 1e6:g} ms {row['k']}{index} {key}  server {a}  Gearbox {b}")
-    slot = (found[0][0].get("other") or {}).get("slot") if found[0][0]["k"] == "contact" else None
-    if slot in bodies:
-        print(f"  body {slot} {bodies[slot]['path']} {bodies[slot]['modifier']}")
+    steps = [(t, before.get(t, []), after.get(t, [])) for t in sorted({**before, **after})]
+    steps = [step for step in steps if step[1] != step[2]]
+    for t, a, b in steps[:5]:
+        print(f"  {t / 1e6:g} ms  server {len(a)} contacts  Gearbox {len(b)}  equal {sum(c in b for c in a)}")
+    if steps[5:]:
+        print(f"  {len(steps) - 5} more unequal substeps")
+    # A wrong contact count comes first, so name the first unequal contact after it.
+    row = next((row for row, *_ in found if row["k"] != "list"), found[0][0])
+    if row["k"] == "contact":
+        slot, contact = (row.get("other") or {}).get("slot"), (row["t"], row["i"])
+        if slot in names:
+            print(f"  {names[slot]}")
+        for side, known in (("server", server_names), ("Gearbox", names)):
+            if contact in known:
+                print(f"  {side} {known[contact]}")
     return 1
 
 
