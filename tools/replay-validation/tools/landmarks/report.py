@@ -47,7 +47,7 @@ def flag_names(flags):
 
 def integer(row, key, where, null=False):
     value = row.get(key)
-    if value is None and null:
+    if key in row and value is None and null:
         return None
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise Invalid(f"{where}: {key} must be a non-negative integer{' or null' if null else ''}")
@@ -72,7 +72,7 @@ def load(path):
         if not isinstance(row, dict):
             raise Invalid(f"{path}:{number_}: not an object")
         rows.append((f"{path}:{number_}", row))
-    where, done = rows[-1]
+    done_where, done = rows[-1]
     if done.get("done") is not True:
         raise Invalid(f"{path} is cut off: no done line")
     files, current = [], None
@@ -91,6 +91,8 @@ def load(path):
         if event == "map":
             if current["map"] or landmarks:
                 raise Invalid(f"{where}: map row out of order")
+            if row.get("input") not in ("map", "replay"):
+                raise Invalid(f"{where}: input must be map or replay")
             current["map"] = row
         elif event == "landmark":
             if not current["map"] or current["default"] is not None:
@@ -140,7 +142,9 @@ def load(path):
     if current is not None:
         raise Invalid(f"{path}: {current['file']} has no end row")
     errors = sum(bool(f["errors"]) for f in files)
-    if done.get("files") != len(files) or done.get("errors") != errors:
+    if not files:
+        raise Invalid(f"{path}: no files before the done line")
+    if integer(done, "files", done_where) != len(files) or integer(done, "errors", done_where) != errors:
         raise Invalid(f"{path}: the done line counts {done.get('files')} files and {done.get('errors')} errors, "
                       f"the rows {len(files)} and {errors}")
     return files

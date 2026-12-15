@@ -130,6 +130,22 @@ class Report(unittest.TestCase):
         self.assertEqual((status, out), (2, ""))
         self.assertIn(message, err)
 
+    def test_missing_fields_are_not_null_or_zero(self):
+        for event, key in (("record", "recordedStart"), ("map", "input"), ("landmark", "group")):
+            with self.subTest(key=key):
+                rows = replay_rows()
+                del next(r for r in rows if r["event"] == event)[key]
+                self.assertInvalid(done(rows), message=key)
+        rows = map_rows()
+        del rows[0]["input"]
+        self.assertInvalid(done(rows), message="input")
+        self.assertInvalid(done(), message="no files")
+        for key, value in (("files", True), ("errors", False), ("files", 1.0)):
+            with self.subTest(key=key, value=value):
+                rows = done(map_rows())
+                rows[-1][key] = value
+                self.assertInvalid(rows, message=key)
+
     def test_invalid_inputs(self):
         self.assertInvalid(raw="", message="is empty")
         self.assertInvalid(raw="{\n", message="Expecting")
