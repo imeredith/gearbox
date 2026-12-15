@@ -69,7 +69,7 @@ python3 -m tools.waypoint_spawn.compare .cache/waypoint_spawn/54158/{server,0445
 
 A probe that fails or prints no final line marks its build `PROBE FAILED` or cut off, and the script exits with 1 after the other builds.
 
-The trace is written only when it is complete. The script stops before running a probe if the server stopped by itself, a breakpoint failed, a lookup had no return or came from an unknown caller, or the console doesn't report `Load succeeds`. The comparison also refuses a lookup whose result disagrees with its layer list: a spawn must come from the first layer of kind 15 or 16, with that layer's position bits.
+The trace is written only when it is complete. The script stops before running a probe if the server stopped by itself, GDB stopped for anything but the SIGINT that `server.sh` sends after writing its marker (a SIGPIPE or SIGSEGV, say), a breakpoint failed, a lookup had no return or came from an unknown caller, or the console doesn't report `Load succeeds`. The comparison also refuses a lookup whose result disagrees with its layer list: a spawn must come from the first layer of kind 15 or 16, with that layer's position bits.
 
 ## What a match proves
 

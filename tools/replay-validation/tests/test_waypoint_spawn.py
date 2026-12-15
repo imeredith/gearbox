@@ -3,10 +3,14 @@
 import contextlib
 import io
 import json
+import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -213,6 +217,58 @@ class TraceTest(unittest.TestCase):
         self.assertNotRegex(trace, r"(?m)^\s*t?break\b|execute\(.t?break")
         self.assertNotIn("rw-p", trace)
         self.assertNotIn("tbreak", trace)
+
+
+@unittest.skipUnless(shutil.which("gdb") and shutil.which("sleep"), "needs gdb and sleep")
+class StopTest(unittest.TestCase):
+    """Run trace.gdb on a copy of sleep named like the server. Only the marked SIGINT keeps a trace."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        shutil.copy(shutil.which("sleep"), self.root / "TrackmaniaServer")
+
+    def trace(self, signal=None, marker=True, seconds="30"):
+        env = dict(os.environ, OUT=str(self.root / "out"), LIVE=str(self.root / "live"), STOP=str(self.root / "stop"))
+        (self.root / "stop").unlink(missing_ok=True)
+        (self.root / "out").unlink(missing_ok=True)
+        if marker:
+            (self.root / "stop").touch()
+        gdb = subprocess.Popen(["gdb", "-nx", "-batch", "-x", Path("tools/waypoint_spawn/trace.gdb").resolve(),
+                                "--args", "./TrackmaniaServer", seconds], cwd=self.root, env=env,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            if signal:
+                for _ in range(100):
+                    child = subprocess.run(["pgrep", "-P", str(gdb.pid), "-x", "TrackmaniaServe"],
+                                           capture_output=True, text=True).stdout.split()
+                    if child and (self.root / "live").exists():
+                        break
+                    time.sleep(0.1)
+                else:
+                    self.skipTest("gdb didn't start the stand-in")
+                time.sleep(1)  # let gdb continue past starti
+                os.kill(int(child[0]), signal)
+            output, _ = gdb.communicate(timeout=60)
+        finally:
+            gdb.kill()
+        if "ptrace" in output and "not permitted" in output.lower():
+            self.skipTest("gdb can't debug a child here")
+        return (self.root / "out").read_text() if (self.root / "out").exists() else None, output
+
+    def test_marked_sigint_keeps_the_trace(self):
+        out, output = self.trace(signal.SIGINT)
+        self.assertEqual(out, '{"event": "end", "items": 0, "blocks": 0}\n', output)
+
+    def test_other_stops_leave_no_trace(self):
+        for label, args, reason in (("other signal", dict(signal=signal.SIGUSR1), "stopped by ['SIGUSR1']"),
+                                    ("no marker", dict(signal=signal.SIGINT, marker=False), "never sent its SIGINT"),
+                                    ("exit", dict(seconds="0"), "stopped by itself")):
+            with self.subTest(label):
+                out, output = self.trace(**args)
+                self.assertIsNone(out, output)
+                self.assertIn(reason, output)
 
 
 class RunTest(unittest.TestCase):

@@ -1,7 +1,8 @@
 # Started by run.sh in the private server folder. Offsets fit only the pinned server
 # (SHA-256 3b6107824feea402...0d779). Four hardware breakpoints, register and memory
-# reads only. Nothing in the process is changed. run.sh interrupts the server once
-# the map has loaded; the trace is written to $OUT only if it is complete.
+# reads only. Nothing in the process is changed. server.sh writes $STOP, then interrupts
+# the server once the map has loaded. The trace is written to $OUT only if it is complete
+# and that interrupt is what stopped it: any other signal or stop refuses it.
 set pagination off
 set confirm off
 set debuginfod enabled off
@@ -12,7 +13,7 @@ import gdb, json, os, struct
 inf = gdb.selected_inferior()
 with open('/proc/%d/maps' % inf.pid) as maps:
     base = int(next(l.split('-')[0] for l in maps if 'TrackmaniaServer' in l), 16)
-events, errors, pending, exits = [], [], [], []
+events, errors, pending, exits, stops = [], [], [], [], []
 live = open(os.environ['LIVE'], 'w')
 
 def log(event):
@@ -85,6 +86,9 @@ for offset in RETURNS:
     At(offset, item_return(offset))
 At(0xc0bc00, block)
 gdb.events.exited.connect(lambda e: exits.append(getattr(e, 'exit_code', None)))
+# Breakpoint stops return False and end in no stop event, so only real stops are listed.
+gdb.events.stop.connect(lambda e: stops.append(
+    e.stop_signal if isinstance(e, gdb.SignalEvent) else type(e).__name__))
 end
 continue
 python
@@ -93,6 +97,10 @@ if exits or not inf.pid:
     problems.append('the server stopped by itself, exit %s' % exits)
 if pending:
     problems.append('%d spawn lookups without a return' % len(pending))
+if stops != ['SIGINT']:
+    problems.append('stopped by %s, not only by the SIGINT of server.sh' % (stops or 'nothing'))
+if not os.path.exists(os.environ['STOP']):
+    problems.append('server.sh never sent its SIGINT')
 if inf.pid:
     gdb.execute('kill')
 if problems:

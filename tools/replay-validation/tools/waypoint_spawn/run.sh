@@ -104,7 +104,7 @@ cat >"$run/UserData/Maps/MatchSettings/waypoint_spawn.txt" <<X
 X
 
 echo "settle ${SETTLE:-10} s" >"$out/settle.txt"
-(cd "$run" && OUT=$out/server.jsonl LIVE=$out/tmp/live.jsonl private bash "$tool/server.sh" "$tool/trace.gdb") \
+(cd "$run" && OUT=$out/server.jsonl LIVE=$out/tmp/live.jsonl STOP=$out/tmp/stop private bash "$tool/server.sh" "$tool/trace.gdb") \
     >"$out/server.log" 2>&1 || true
 grep -hE "Loading map|Load succeeds|ailed" "$run"/Logs/Console*.txt >"$out/console.txt" || true
 cat "$out/console.txt"
