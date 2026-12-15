@@ -215,6 +215,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Does a map place custom items that it doesn't contain, even if it loads? | [Missing item scan](tools/map_load/#find-missing-custom-items) |
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
 | Does Gearbox read the same item spawn poses as the server, also after crystal layers such as 18? | [Waypoint spawn comparison](tools/waypoint_spawn/) |
+| Which landmark does a recorded start index name, and where does the validation run spawn? | [World landmarks and recorded starts](tools/landmarks/) |
 | Which collision modifiers reference unused groups? | [Crystal group scan](tools/crystal_groups/) |
 | Do deformed crystal items have the server's collision meshes? | [Crystal mesh comparison](tools/crystal_mesh/) |
 | Which random distances does the server give a crystal's vertices? | [Crystal chaos trace](tools/crystal_chaos/) |
