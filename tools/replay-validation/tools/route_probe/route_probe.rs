@@ -180,6 +180,19 @@ struct Near {
 
 const FAR: Near = Near { distance: f32::MAX, race_ms: 0, car: [0.0; 3], target: [0.0; 3] };
 
+// Keep refining earlier distances, but a visit before a goal becomes active cannot
+// satisfy it. Advance at most once per 10 ms sample, even within a control chunk.
+fn measure(near: &mut [Near], goal: usize, samples: impl Iterator<Item = Option<Near>>) -> usize {
+    for (best, sample) in near[..=goal].iter_mut().zip(samples) {
+        if let Some(sample) = sample
+            && sample.distance < best.distance
+        {
+            *best = sample;
+        }
+    }
+    if near[goal].distance < REACH_M && goal + 1 < near.len() { goal + 1 } else { goal }
+}
+
 #[derive(Clone)]
 struct Node {
     s: Session,
@@ -256,28 +269,27 @@ fn run() -> Result<()> {
                         m.left = Some(m.s.race_ms());
                         break;
                     }
-                    for (k, t) in targets.iter().enumerate() {
-                        if let Some((d, target)) = gap(&m.s, t)
-                            && d < m.near[k].distance
-                        {
-                            let car = m.s.vehicle().pos.to_array();
-                            m.near[k] = Near { distance: d, race_ms: m.s.race_ms(), car, target };
-                        }
-                    }
+                    let samples = targets.iter().map(|t| {
+                        let (distance, target) = gap(&m.s, t)?;
+                        Some(Near {
+                            distance,
+                            race_ms: m.s.race_ms(),
+                            car: m.s.vehicle().pos.to_array(),
+                            target,
+                        })
+                    });
+                    m.goal = measure(&mut m.near, m.goal, samples);
                 }
                 if m.left.is_some() {
                     gone.push(m);
                     continue;
                 }
                 m.speed = dist(m.s.vehicle().pos, last) * 100.0;
-                if m.near[m.goal].distance < REACH_M && m.goal + 1 < targets.len() {
-                    m.goal += 1;
-                }
                 let d = gap(&m.s, &targets[m.goal]).map_or(f32::MAX, |g| g.0);
-                next.push((d - 1e4 * m.goal as f32, m));
+                next.push((d, m));
             }
         }
-        next.sort_by(|a, b| a.0.total_cmp(&b.0));
+        next.sort_by(|(da, a), (db, b)| b.goal.cmp(&a.goal).then_with(|| da.total_cmp(db)));
         // Keep one node per goal, 4 m cell and 6 m/s speed band, so the beam stays diverse.
         let mut seen = HashSet::new();
         beam.clear();
@@ -360,6 +372,26 @@ mod tests {
 
     fn args(a: &[&str]) -> Result<Args> {
         parse_args(a.iter().map(|s| s.to_string()).collect())
+    }
+
+    #[test]
+    fn passing_a_later_goal_first_does_not_count() {
+        let mut near = [FAR; 3];
+        let samples =
+            |distances: [f32; 3]| distances.into_iter().map(|distance| Some(Near { distance, ..FAR }));
+        let mut goal = measure(&mut near, 0, samples([40., 0.4, 12.]));
+        assert_eq!(goal, 0);
+        goal = measure(&mut near, goal, samples([3., 40., 15.]));
+        assert_eq!(goal, 1);
+        assert_eq!(near[1].distance, FAR.distance);
+        goal = measure(&mut near, goal, samples([2., 45., 1.]));
+        assert_eq!(goal, 1);
+        assert_eq!(near[1].distance, 45.);
+        goal = measure(&mut near, goal, samples([10., 1., 1.]));
+        assert_eq!(goal, 2);
+        assert_eq!(near[2].distance, FAR.distance);
+        assert_eq!(measure(&mut near, goal, samples([20., 10., 2.])), 2);
+        assert_eq!(near[2].distance, 2.);
     }
 
     #[test]

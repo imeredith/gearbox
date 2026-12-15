@@ -85,7 +85,8 @@ a different body or none, so compare `moving_bodies` on the same build.
   in a dead end, and a short horizon can stop it before a body comes round.
   TMT-158 got no closer than 16 m to a variant 4 car on 150312 in 12 s.
 - The next goal starts once the car's origin comes within 6 m of the current
-  one. Later goals have no effect on the route until then.
+  one. Measurement for the next goal begins on the following 10 ms tick.
+  Passing a later goal early gives no credit toward that goal.
 - The returned route is the candidate with the most goals reached, then the
   smallest closest approach to its current goal, over all steps.
 - Measurement stops when the car leaves the world and Gearbox frees its body.
@@ -116,7 +117,7 @@ The report on stdout always has `"diagnosticOnly": true`:
 | Field | Meaning |
 | --- | --- |
 | `currentGoal` | Index of the goal the route ended on. Every earlier goal came within 6 m. |
-| `goals[].closestM` | Smallest distance between the car's origin and the goal point at any 10 ms tick of the route. `null` if never measured. |
+| `goals[].closestM` | Smallest distance between the car's origin and the goal point from that goal’s activation through the end of the route. `null` if never measured. |
 | `goals[].atRaceMs`, `carOrigin`, `goalWorld` | When that was, and both points in world coordinates. |
 | `goals[].movingBody`, `bodyArray`, `worldAtStart` | The resolved body in both numberings, and the goal's position at 0 ms. |
 | `end` | Race time, car position, checkpoints, `finish` and `carLeftAtRaceMs` at the end of the returned route. |
