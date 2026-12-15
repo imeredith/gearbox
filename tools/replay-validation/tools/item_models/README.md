@@ -15,6 +15,8 @@ All three commands accept a standalone map or a file ending in `.Replay.Gbx`
 recording. Two files with the same map UID can contain different geometry.
 The tools only inspect the map. They do not drive the ghost, and `moving_bodies`
 uses the default world settings.
+Its body numbers are the `mN` goals of the [route probe](../route_probe/),
+which searches inputs that steer the car near a point on a body.
 
 `shared_shapes` reads the raw archives, so it finds links a given Gearbox
 revision drops without an error. `moving_bodies` ignores free-placed blocks, so

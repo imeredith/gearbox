@@ -1,0 +1,20 @@
+[package]
+name = "route-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+anyhow = "1"
+serde_json = "1"
+gearbox-engine = { path = "../../../../packages/engine" }
+gearbox-gbx = { path = "../../../../packages/gbx" }
+gearbox-packs = { path = "../../../../packages/packs" }
+gearbox-world = { path = "../../../../packages/world" }
+
+[workspace]
+
+[[bin]]
+name = "route_probe"
+path = "route_probe.rs"

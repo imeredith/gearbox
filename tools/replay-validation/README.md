@@ -214,6 +214,7 @@ python3 -m tmtasengine.benchmark --cache .cache/inventory/replays \
 | Does a map prepare and open, even without replays? | [Incremental map loader](tools/map_load/) |
 | Does a map place custom items that it doesn't contain, even if it loads? | [Missing item scan](tools/map_load/#find-missing-custom-items) |
 | Which moving item shapes are missing? | [Item collision diagnostics](tools/item_models/) |
+| Which synthetic inputs bring the car near a moving body, on a map with no recording? Diagnostic only. | [Route probe](tools/route_probe/) |
 | Does Gearbox read the same item spawn poses as the server, also after crystal layers such as 18? | [Waypoint spawn comparison](tools/waypoint_spawn/) |
 | Which landmark does a recorded start index name, and where does the validation run spawn? | [World landmarks and recorded starts](tools/landmarks/) |
 | Which collision modifiers reference unused groups? | [Crystal group scan](tools/crystal_groups/) |
